@@ -3,6 +3,15 @@ target/
 node_modules/
 dist/
 .vite/
+.pnpm-store/
+coverage/
+*.tsbuildinfo
+
+# Rust / Windows MSVC & coverage
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
 
 # Environment & secrets
 .env
@@ -10,23 +19,42 @@ dist/
 !.env.example
 *.pem
 *.key
-id_rsa
+*.pfx
+*.p12
+id_rsa*
+id_ed25519*
 credentials.json
 
-# Local runtime state & logs
+# Local runtime state, locks & logs (keep sanitized test fixtures tracked)
 runtime-token
+daemon.lock
+running.lock
 logs/
 *.log
+pnpm-debug.log*
 *.ndjson
+*.jsonl
+!**/fixtures/**/*.ndjson
+!**/fixtures/**/*.jsonl
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
 *.sqlite
 *.sqlite3
+*.sqlite*-wal
+*.sqlite*-shm
 
 # Local config (keep allowlist.example.json tracked)
 config/allowlist.json
+config/*.local.json
 
-# OS files
+# OS & IDE files
 .DS_Store
 Thumbs.db
+desktop.ini
+.idea/
+*.swp
+*.swo
+.vscode/*
+!.vscode/extensions.json

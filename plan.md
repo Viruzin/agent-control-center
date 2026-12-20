@@ -4,14 +4,15 @@
 
 Construir **Agent Control Center** (`C:\Users\pc-gamer\Documents\Proyectos_personales\agent-control-center`): un panel de control visual, rápido y seguro (**cero Electron**) para observar y gestionar agentes y subagentes en tiempo real, diseñado bajo una arquitectura **daemon-first de proceso único en Rust**:
 
-1. **Daemon único en Rust** (`agent-control-center.exe --mode daemon`, `tokio` + `axum` + `notify` + `sysinfo` + `rusqlite`, con lock/mutex de instancia única) que concentra en un solo proceso:
+1. **Daemon único en Rust** (`agent-control-center.exe --mode daemon`, `tokio` + `tokio-util` + `axum` + `tower-http` + `notify` + `notify-debouncer-mini` + `sysinfo` + `rusqlite` bundled WAL + `windows-sys` + `subtle` + `zeroize` + `getrandom` + `regex-lite` + `tracing`, con lock/mutex de instancia única) que concentra en un solo proceso:
    - Adaptadores normalizados de fuentes en vivo.
    - **Secret Scrubber (MCP01)** determinista antes de persistir o emitir cualquier dato.
    - Event Bus concurrente (`tokio::sync::broadcast`) + **SQLite local** (`rusqlite` bundled, modo WAL, ACL restringida al usuario actual) para **Historial**, auditoría *append-only*, alertas y layout fijado del canvas.
    - **Motor Verificador determinista (0 tokens, 24/7)** + **Policy Engine** (allowlist inmutable, anti-TOCTOU, *rate-limit / circuit breaker*, defensa ASI01).
    - **IPC local por Windows Named Pipe** (`\\.\pipe\agent-control-center-<user-sid>`) con DACL restringida exclusivamente al usuario actual.
    - **Servidor local HTTP + WebSocket (`127.0.0.1`)** con validación estricta de `Host` / `Origin`, comparación de tokens en tiempo constante y autenticación por cookie `HttpOnly; SameSite=Strict`.
-2. **Proxy MCP fino (`--mode mcp`, `stdio`)** en el mismo binario:
+2. **Proxy MCP fino (`--mode mcp`, `stdio` vía SDK oficial `rmcp`)** en el mismo binario:
+   - Usa `rmcp` (`server`, `macros`, `transport-io`, `schemars`) en lugar de JSON-RPC 2.0 manual para garantizar handshake, capacidades y conformidad con el protocolo MCP.
    - Se conecta al daemon único vía Named Pipe (y lo **auto-arranca** si no está activo).
    - Expone herramientas acotadas y el recurso `ui://control-center/app.html` como **MCP App** en Antigravity (`aux_pane` + `global`).
    - Garantiza estado vivo, layout del canvas, alertas e `Historial` **100% compartidos** entre Antigravity, navegador standalone y Overseer (evitando pérdida de estado por descarte de `localStorage` en iframes MCP).
@@ -24,8 +25,8 @@ Construir **Agent Control Center** (`C:\Users\pc-gamer\Documents\Proyectos_perso
      - `AntigravityTranscriptAdapter` (solo lectura incremental de `<appDataDir>\brain\<uuid>\.system_generated\logs\transcript.jsonl` + jerarquía de subagentes, con enriquecimiento opcional vía `ConversationService` local para `runState`, títulos y `parentConversationId` cuando Antigravity esté abierto).
      - `ProcessMonitorAdapter` (sondeo ligero vía `sysinfo` cada 2s de procesos `agy.exe` y subprocesos asociados: PID, `start_time`, ruta canónica, CPU, RAM y tiempo activo).
    - **Extensible:** diseñado para enchufar adaptadores de **OpenCode** o **Claude Code** en el futuro sin modificar la UI ni el contrato MCP.
-5. **Frontend ligero autocontenido** (TypeScript + Vite + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps`, **sin React Flow**):
-   - Motor propio de lienzo con **SVG para curvas Bézier padre → hijo + tarjetas HTML**, objetivo `< 300 KB` (tope duro `< 1 MiB`), compatible con la CSP estricta de Antigravity.
+5. **Frontend ligero autocontenido** (**Preact** ~11.9 KB min / 0 dependencias + TypeScript + Vite + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps`, **sin React Flow**):
+   - Motor propio de lienzo con **SVG para curvas Bézier padre → hijo + tarjetas HTML** renderizadas por Preact (escapado por defecto, cero `innerHTML`), objetivo `< 300 KB` (tope duro `< 1 MiB`), compatible con la CSP estricta de Antigravity.
    - Estética oscura táctica inspirada en el prototipo visual (**Agent Control Center**), con soporte opcional al tema del host de Antigravity y **cambio automático a vista lista/árbol compacta** en anchos estrechos (`aux_pane` con `hideFloatingComposer: true`).
 
 ```mermaid
@@ -130,7 +131,7 @@ Siguiendo `SECURITY_STANDARDS.md` (sin modificar el archivo maestro):
 - Reglas locales en 30–45 líneas con los 4 bloques obligatorios (`Ámbito y Stack`, `Prohibiciones Críticas`, `Reglas Específicas del Dominio`, `Desarrollo y Verificación`).
 
 #### [NEW] `.gitignore`
-- Creado en la inicialización del repositorio Git: bloquea `target/`, `node_modules/`, `dist/`, `.vite/`, `.env*` (salvo `.env.example`), `*.pem`, `*.key`, `id_rsa`, `credentials.json`, `runtime-token`, `logs/`, `*.log`, `*.ndjson`, `*.db*`, `*.sqlite*` y `config/allowlist.json`.
+- Creado y endurecido: bloquea `target/`, `node_modules/`, `dist/`, `.vite/`, `.pnpm-store/`, `coverage/`, `*.tsbuildinfo`, `**/*.rs.bk`, `*.pdb`, `*.profraw`, `*.profdata`, `.env*` (salvo `.env.example`), `*.pem`, `*.key`, `*.pfx`, `*.p12`, `id_rsa*`, `id_ed25519*`, `credentials.json`, `runtime-token`, `daemon.lock`, `running.lock`, `logs/`, `*.log`, `pnpm-debug.log*`, `*.ndjson`, `*.jsonl` (con excepciones explícitas `!**/fixtures/**/*.ndjson` y `!**/fixtures/**/*.jsonl` para tests), `*.db*`, `*.sqlite*`, `config/allowlist.json`, `config/*.local.json`, archivos de SO e IDEs (conservando `!.vscode/extensions.json`).
 
 #### [NEW] `ui/.npmrc`
 - `ignore-scripts=true`
@@ -153,30 +154,30 @@ Siguiendo `SECURITY_STANDARDS.md` (sin modificar el archivo maestro):
 
 #### [NEW] `crates/core`
 - `model.rs`: esquema normalizado (`AgentNode`, `AgentRole`, `AgentStatus`, `StepItem`, `ToolActivity`, `TokenUsage`, `QuotaBucket`, `Alert`, `CanvasNodeState`, `AuditEntry`, `NormalizedEvent`, `ProviderKind`).
-- `scrub.rs`: **Secret Scrubber determinista (MCP01)** que redacta API keys, tokens `Bearer`, JWT, bloques PEM y valores `*_SECRET` / `*_KEY` antes de guardar en SQLite o emitir por MCP/WS.
+- `scrub.rs`: **Secret Scrubber determinista (MCP01)** basado en `regex-lite` (patrones ASCII rápidos y bajo footprint) que redacta API keys, tokens `Bearer`, JWT, bloques PEM y valores `*_SECRET` / `*_KEY` antes de guardar en SQLite o emitir por MCP/WS.
 - `store.rs`: estado concurrente en memoria (`Arc<RwLock<Registry>>`) con ring buffer acotado por agente + persistencia **SQLite local (`rusqlite` bundled, modo WAL, ACL solo usuario actual)** para sesiones históricas, alertas, estado del canvas (`pinned`, `hidden`, `(x, y)`) y log de auditoría *append-only*.
 - `verifier.rs`: **motor verificador determinista local (0 tokens, 24/7)** que evalúa reglas objetivas (timeout excedido, bucles de error, bloqueos auth `401`/`403`, escrituras fuera de carpeta permitida, archivos no-`.md`, procesos huérfanos) y publica estado continuo al widget superior derecho.
 - `policy.rs`: validación de `allowlist.json` inmutable, verificación anti-TOCTOU `(PID + start_time exacto + ruta canónica del ejecutable)` para `stop_agent`, *rate-limit / circuit breaker* en herramientas de control, auditoría *append-only* y construcción de payloads estructurados/acotados para el Overseer (separando metadatos confiables de texto externo no confiable — defensa ASI01).
 
 #### [NEW] `crates/adapters`
 - `lib.rs`: `#[async_trait] pub trait AgentSourceAdapter` + utilidades seguras de FS (canonicalización, rechazo de symlinks/junctions que escapen de carpetas permitidas — CWE-59, y **límite duro de bytes por línea**, p. ej. `256 KiB`–`512 KiB`, contra *log bombs*/OOM).
-- `headless_ndjson.rs`: vigila carpetas configuradas con `notify`, realiza tail incremental por offset de bytes sobre `*.ndjson` (`event: "init"`, `event: "step_update"`, `update_steps`, `invoke_subagent`, `usage`), `running.lock`, `BITACORA.md` y cuota global (`agy usage --json`).
-- `antigravity_transcript.rs`: lectura incremental (solo lectura) de `<appDataDir>\brain\<uuid>\.system_generated\logs\transcript.jsonl` + enriquecimiento opcional vía `ConversationService` local (`runState`, títulos y `parentConversationId`) cuando Antigravity esté en ejecución.
+- `headless_ndjson.rs`: vigila carpetas configuradas con `notify` + `notify-debouncer-mini` como disparador rápido **y rescan periódico de respaldo por offset** cada 2–3s (mitiga pérdida de eventos por `ERROR_NOTIFY_ENUM_DIR` y guardados atómicos en Windows), parseando `*.ndjson` (`event: "init"`, `event: "step_update"`, `update_steps`, `invoke_subagent`, `usage`), `running.lock`, `BITACORA.md` y cuota global (`agy usage --json`).
+- `antigravity_transcript.rs`: lectura incremental (con rescan periódico de respaldo por offset) de `<appDataDir>\brain\<uuid>\.system_generated\logs\transcript.jsonl` + enriquecimiento opcional vía `ConversationService` local (`runState`, títulos y `parentConversationId`) cuando Antigravity esté en ejecución.
 - `process_monitor.rs`: sondeo ligero con `sysinfo` cada 2s filtrando procesos de agentes (`agy.exe` y subprocesos asociados) capturando `PID`, `start_time`, ruta canónica, CPU, RAM y tiempo activo.
 
 #### [NEW] `crates/server`
-- `main.rs`: binario único `agent-control-center.exe` con tres modos/flags:
+- `main.rs`: binario único `agent-control-center.exe` con parseo CLI ligero (`std::env::args` o `lexopt`, evitando arrastrar `clap`) y `tracing` dirigido exclusivamente a `stderr`/archivo (nunca `stdout`), con tres modos/flags:
   - `--mode daemon --port 4780`: instancia única (lock/mutex) que levanta adaptadores, SQLite, Verificador, Named Pipe IPC y servidor HTTP+WS en `127.0.0.1`.
-  - `--mode mcp`: proxy fino JSON-RPC 2.0 por `stdio` que se conecta al daemon vía Named Pipe (auto-arrancándolo si está apagado).
+  - `--mode mcp`: proxy fino MCP por `stdio` usando **`rmcp`** (`transport-io`) que se conecta al daemon vía Named Pipe (auto-arrancándolo si está apagado).
   - `--open`: solicita un nonce efímero de un solo uso (30s) al daemon vía Named Pipe y abre `http://127.0.0.1:4780/auth?nonce=...` en el navegador.
-- `ipc.rs`: servidor/cliente **Windows Named Pipe** (`\\.\pipe\agent-control-center-<user-sid>`) con DACL restringida exclusivamente al usuario actual.
-- `mcp.rs`: herramientas MCP acotadas:
+- `ipc.rs`: servidor/cliente **Windows Named Pipe** (`\\.\pipe\agent-control-center-<user-sid>`) con DACL SDDL restringida exclusivamente al usuario actual vía `windows-sys` (único módulo con `unsafe` aislado y comentado con `// SAFETY:`).
+- `mcp.rs`: herramientas MCP acotadas implementadas con el SDK oficial **`rmcp`** (`server`, `macros`, `transport-io`, `schemars`):
   - **Lectura (UI + Overseer bajo demanda):** `open_control_center` (`resourceUri: ui://control-center/app.html`, `entrypoints: aux_pane (hideFloatingComposer: true) + global`), `list_agents`, `get_agent_detail`, `get_timeline`, `get_alerts`, `get_history`.
   - **Control acotado (UI + Overseer con auditoría y *rate-limit*):** `launch_allowed_task(task_id)`, `stop_agent(agent_id, reason)`, `ack_alert(alert_id)`.
   - **App-only (`visibility: ["app"]`):** `app_poll_state(since_seq)`, `app_update_canvas_layout(...)` (persistido en SQLite), `app_get_audit_log(...)`.
-- `web.rs`: servidor `axum` estrictamente en `127.0.0.1`:
+- `web.rs`: servidor `axum` + `tower-http` (`RequestBodyLimitLayer`, `TimeoutLayer`) estrictamente en `127.0.0.1`:
   - Middleware de validación estricta de `Host` (anti-DNS Rebinding) y `Origin` (anti-CSWSH), rechazando orígenes no autorizados con `403`.
-  - Comparación de tokens/nonces en **tiempo constante** (`subtle`).
+  - Generación de tokens/nonces con CSPRNG (`getrandom`), comparación en **tiempo constante** (`subtle`) y borrado en memoria (`zeroize`).
   - Endpoint `/auth` de un solo uso → establece cookie `HttpOnly; SameSite=Strict` y redirige `303` a `/`.
   - WebSocket `/ws` autenticado con cookie + validación de `Origin` para push instantáneo.
 
@@ -185,7 +186,7 @@ Siguiendo `SECURITY_STANDARDS.md` (sin modificar el archivo maestro):
 ### Fase 3 — Frontend Visual Autocontenido (Single-File HTML, Cero Electron)
 
 #### [NEW] `ui/`
-- Stack: Vite + TypeScript + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps` (gestionado exclusivamente con `pnpm` bajo `ui/.npmrc`). Sin React Flow ni librerías pesadas de grafos.
+- Stack: **Preact** (~11.9 KB min, 0 dependencias) + Vite + TypeScript + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps` (gestionado exclusivamente con `pnpm` bajo `ui/.npmrc`). Sin React Flow ni librerías pesadas de grafos.
 - **Seguridad frontend:** prohibido usar `innerHTML` con datos o salidas no confiables de agentes (construcción vía `textContent` / APIs DOM seguras); validación estricta permitiendo solo URLs `http://` y `https://` en enlaces externos.
 - **Transporte dual (`src/transport.ts`):**
   - En iframe MCP App de Antigravity: `App` de `@modelcontextprotocol/ext-apps` (`app.connect()`, `app.callServerTool('app_poll_state', ...)`, soporte opcional a `applyHostStyleVariables`).

@@ -1,9 +1,9 @@
 # AGENTS.md — Agent Control Center
 
 ## 🎯 1. Ámbito y Stack
-- **Motor único Rust:** workspace `crates/{core,adapters,server}` (`tokio`, `axum`, `notify`, `sysinfo`, `rusqlite` bundled WAL, `subtle`, `zeroize`).
-- **Binario único (`agent-control-center.exe`):** modos `--mode daemon` (instancia única), `--mode mcp` (proxy `stdio`) y `--open` (navegador).
-- **Frontend autocontenido (`ui/`):** TypeScript + Vite + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps` (SVG Bézier + HTML; objetivo `< 300 KB`, tope `< 1 MiB`).
+- **Motor único Rust:** workspace `crates/{core,adapters,server}` (`tokio`, `tokio-util`, `axum`, `tower-http`, `rmcp`, `notify` + `notify-debouncer-mini`, `sysinfo`, `rusqlite` bundled WAL, `subtle`, `zeroize`, `getrandom`, `regex-lite`, `windows-sys`, `tracing`).
+- **Binario único (`agent-control-center.exe`):** modos `--mode daemon` (instancia única), `--mode mcp` (proxy `stdio` vía `rmcp`) y `--open` (navegador).
+- **Frontend autocontenido (`ui/`):** **Preact** (~11.9 KB min, 0 deps) + TypeScript + Vite + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps` (SVG Bézier + HTML; objetivo `< 300 KB`, tope `< 1 MiB`).
 - **Gestores obligatorios:** `cargo` con `Cargo.lock` (`--locked`) y `pnpm` exclusivo con `ui/.npmrc` (`ignore-scripts=true`, `save-exact=true`, `engine-strict=true`, `minimum-release-age=1440`).
 
 ## ⛔ 2. Prohibiciones Críticas (Líneas Rojas)
@@ -18,11 +18,11 @@
 ## 🛡️ 3. Reglas Específicas del Dominio
 - **Daemon único + IPC seguro:** bind estricto `127.0.0.1` (nunca `0.0.0.0`); IPC `--mode mcp` ↔ daemon por Windows Named Pipe con DACL SDDL restringida solo al usuario actual.
 - **Web/WS endurecido (`axum`):** validar `Host` (DNS Rebinding) y `Origin` (CSWSH) devolviendo `403`; aplicar límites de body y timeouts por petición.
-- **Autenticación en memoria:** comparar tokens/nonces en tiempo constante (`subtle`) y limpiarlos al salir de ámbito (`zeroize`); `--open` intercambia nonce único (30s) → cookie `HttpOnly; SameSite=Strict` + `303 /`.
-- **Concurrencia y cierre limpio:** serializar SQLite (`rusqlite` WAL + `busy_timeout`) en worker `spawn_blocking` tras canal acotado; cierre ordenado con `CancellationToken` + `ctrl_c`.
-- **OWASP MCP / ASI:** aplicar *Secret Scrubber* determinista (MCP01) antes de SQLite/UI/MCP; separar metadatos confiables de texto externo acotado para el Overseer (ASI01).
+- **Autenticación en memoria:** generar tokens/nonces con CSPRNG (`getrandom`), compararlos en tiempo constante (`subtle`) y limpiarlos al salir de ámbito (`zeroize`); `--open` intercambia nonce único (30s) → cookie `HttpOnly; SameSite=Strict` + `303 /`.
+- **Concurrencia, MCP y cierre limpio:** implementar `--mode mcp` con SDK oficial `rmcp` (`transport-io`); serializar SQLite (`rusqlite` WAL + `busy_timeout`) en worker `spawn_blocking` tras canal acotado; cierre ordenado con `CancellationToken` + `ctrl_c`.
+- **OWASP MCP / ASI:** aplicar *Secret Scrubber* determinista (MCP01, `regex-lite`) antes de SQLite/UI/MCP; separar metadatos confiables de texto externo acotado para el Overseer (ASI01).
 - **Control con guardrails:** `launch_allowed_task` solo por ID de `allowlist.json`; `stop_agent` exige anti-TOCTOU `(PID + start_time + ruta canónica)`, *rate-limit/circuit breaker*, confirmación modal HITL y auditoría *append-only*.
-- **FS, URLs y datos reales:** límite duro de bytes por línea al leer `.ndjson`/`transcript.jsonl`; rechazar symlinks/junctions fuera de directorios permitidos (CWE-59); aceptar solo `http://` y `https://`; métricas 100% reales (`update_steps` o fallback acciones/tiempo; cuota global solo arriba).
+- **FS, URLs y datos reales:** vigilar logs con `notify` + `notify-debouncer-mini` más rescan periódico de respaldo por offset (contra `ERROR_NOTIFY_ENUM_DIR`); límite duro de bytes por línea al leer `.ndjson`/`.jsonl`; rechazar symlinks/junctions fuera de directorios permitidos (CWE-59); aceptar solo `http://` y `https://`; métricas 100% reales (`update_steps` o fallback acciones/tiempo; cuota global solo arriba).
 
 ## 🏗️ 4. Desarrollo y Verificación
 - **Metodología:** Skeleton-First por rodajas verticales sin ghost scaffolding; prohibido modificar `SECURITY_STANDARDS.md` sin confirmación explícita.
