@@ -31,3 +31,9 @@
 - **Versionado SemVer y commits:** mantener versión sincronizada `MAJOR.MINOR.PATCH` entre `Cargo.toml` y `ui/package.json`; etiquetar cada release en `main` con `git tag -a vX.Y.Z -m "..."`; usar Conventional Commits (`feat:`, `fix:`, `security:`, `chore:`, `docs:`).
 - **Verificación Rust:** `cargo fmt --check` → `cargo clippy --workspace --all-targets --locked -- -D warnings` → `cargo test --workspace --locked` → `cargo audit` → `cargo deny check`.
 - **Verificación UI:** `pnpm install --frozen-lockfile` → `pnpm audit` → `pnpm build` (bundle único `< 1 MiB`, cero `innerHTML` inseguro).
+- **Bitácora obligatoria (`BITACORA.md`):** al cerrar cada sesión o hito, registrar fecha, `Conversation ID`, rama/commits, tareas hechas, verificaciones y pendientes.
+- **Quality gate:** cambios atómicos (~100–300 líneas por rodaja) con revisión multi-eje (`code-review-and-quality`) antes de fusionar a `develop` o `main`.
+
+## 🧰 5. Skills Disponibles en este Proyecto
+- **Globales (`.agents/skills`):** `spec-driven-development` (contratos pre-código), `code-review-and-quality` (gate pre-merge), `debugging-and-error-recovery` (causa raíz), `git-commit` (commits convencionales), `find-skills` (nuevas capacidades).
+- **Built-in Antigravity:** `mcp-app-development` (MCP App `ui://`, `aux_pane`, CSP), `plugin` (empaquetado `dist/plugin/`), `conversations` (`ConversationService` local). Ver detalle y catálogo opcional en `BITACORA.md`.
