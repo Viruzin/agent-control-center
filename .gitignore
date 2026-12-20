@@ -1,0 +1,32 @@
+# Build artifacts & dependencies
+target/
+node_modules/
+dist/
+.vite/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa
+credentials.json
+
+# Local runtime state & logs
+runtime-token
+logs/
+*.log
+*.ndjson
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local config (keep allowlist.example.json tracked)
+config/allowlist.json
+
+# OS files
+.DS_Store
+Thumbs.db
