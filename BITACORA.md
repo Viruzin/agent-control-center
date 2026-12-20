@@ -33,6 +33,7 @@ Al cerrar cada sesión o hito relevante, el agente **debe**:
 - [x] Crear `deny.toml` (formato v2 para `cargo deny check`).
 - [x] Crear `config/allowlist.example.json` (plantilla sanitizada sin rutas personales).
 - [x] Crear `BITACORA.md` y actualizar `AGENTS.md` con trazabilidad por `Conversation ID`, quality gate y catálogo de skills.
+- [x] Crear `docs/DOC_STANDARDS.md` (buenas prácticas de documentación AI-ready, SSOT y plantilla ADR) y enlazarlo desde `AGENTS.md`.
 
 ### Prerrequisito Fase 2 — Toolchain Rust
 - [ ] Instalar Visual Studio 2022 Build Tools (carga `Microsoft.VisualStudio.Workload.VCTools`).
@@ -95,17 +96,19 @@ Al cerrar cada sesión o hito relevante, el agente **debe**:
 ## Historial de Conversaciones
 
 ### 2026-12-20 — Conversation ID: `451398c6-5cbb-466e-9cfe-aa49c19646b1`
-- **Rama / Commits:** `develop` (`65cc511`, `79d9aed`, y el merge de `docs/bitacora-and-skills-workflow`).
+- **Rama / Commits:** `develop` (`65cc511`, `79d9aed`, `142ba28`, `846b3d4`, y el merge de `docs/ai-documentation-standards`).
 - **Hecho:**
   - Auditoría inicial del workspace, Git Flow y toolchain.
   - Completada Fase 1: imagen de prototipo movida a `docs/prototipo_img/`, creados `ui/.npmrc`, `deny.toml` y `config/allowlist.example.json` (merge `--no-ff` `79d9aed` en `develop`).
-  - Creada `BITACORA.md` y actualizada `AGENTS.md` con trazabilidad por `Conversation ID`, quality gate obligatorio y catálogo organizado de skills.
+  - Creada `BITACORA.md` y actualizada `AGENTS.md` con trazabilidad por `Conversation ID`, quality gate obligatorio y catálogo organizado de skills (`142ba28`, merge `846b3d4`).
+  - Investigación de buenas prácticas de documentación AI-ready (Anthropic Engineering, Martin Fowler / Thoughtworks, estándar abierto `AGENTS.md` / OpenAI & GitHub Docs), creación de `docs/DOC_STANDARDS.md` con mapa SSOT y plantilla ADR, enlace compacto en `AGENTS.md` y auditoría anti-duplicados de `AGENTS.md`, `docs/DOC_STANDARDS.md` y `BITACORA.md`.
 - **Verificado:**
   - Ruta destino y ausencia en raíz de la imagen de prototipo.
   - Sintaxis JSON válida en `config/allowlist.example.json`.
   - Árbol Git limpio en `develop`.
   - Detección real de toolchain: `node v24.14.0` y `pnpm 10.33.0` operativos; `rustc`/`cargo`/`rustup`/`cargo-audit`/`cargo-deny`/VS Build Tools pendientes (`cargo_bin_exists: False`).
   - Catálogo de skills contrastado con `.agents/skills` local, built-ins y búsqueda en `skills.sh` / marketplace.
+  - Re-lectura íntegra de `AGENTS.md` (40 líneas, ≤ 45), `docs/DOC_STANDARDS.md` y `BITACORA.md`: cero duplicaciones, cero contradicciones y cero carpetas vacías.
 - **Pendiente inmediato / Bloqueadores:**
   - **Bloqueador de Fase 2:** instalar toolchain de Rust (Visual Studio 2022 Build Tools + `rustup` + `cargo-audit` + `cargo-deny`).
   - Alternativa inmediata sin esperar Rust: arrancar **Fase 3.1** (esqueleto `ui/` con `pnpm`) o **Fase 4.1** (streaming en `run-daily-godot-research.ps1`), y opcionalmente instalar `frontend-design` / `web-design-guidelines`.
