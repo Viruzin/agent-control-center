@@ -58,3 +58,7 @@ desktop.ini
 *.swo
 .vscode/*
 !.vscode/extensions.json
+
+# Obsidian local vault state
+.obsidian/
+.trash/

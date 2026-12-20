@@ -1,0 +1,47 @@
+---
+title: Agent Control Center — Índice
+type: index
+status: active
+updated: 2026-12-20
+tags:
+  - moc
+  - project
+---
+
+# Agent Control Center — Índice
+
+> Punto de entrada compacto (MOC) del vault `docs/`. Lee este índice primero y abre únicamente el nodo de la fase o sesión que necesites.
+
+## Estado Actual del Entorno (verificado 2026-12-20)
+
+| Componente | Estado | Detalle |
+| :--- | :--- | :--- |
+| **Node.js / pnpm** | Instalado | `node v24.14.0`, `pnpm 10.33.0` |
+| **Obsidian + Plugin** | Instalado | Vault local en `docs/` (`.obsidian/` ignorado en Git) |
+| **Graphify** | `ready` | `Viruzin/agent-control-center` indexado |
+| **VS 2022 Build Tools (C++)** | **Pendiente** | Bloquea compilación MSVC en Fase 2 |
+| **Rust (`rustup` / `rustc` / `cargo`)** | **Pendiente** | Bloquea Fase 2 (`cargo_bin_exists: False`) |
+| **Auditoría Rust (`cargo-audit`, `cargo-deny`)** | **Pendiente** | Instalar tras `rustup` |
+| **Git / Remoto** | Sincronizado | Rama `develop` → `origin/develop` (`main` intacto) |
+
+## Vistas y Referencias
+
+- [[tablero.base|Tablero de Fases y Sesiones]]
+- [[DOC_STANDARDS|Estándares de Documentación AI-Ready]]
+- [[skills-catalogo|Catálogo de Skills y Plugins]]
+- [[prototipo_img/Gemini_Generated_Image_89294407f0f0f77c.jpeg|Prototipo Visual]]
+
+## Fases
+
+- [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]] — `done`
+- [[roadmap-pendiente|Roadmap Pendiente (Fases 2–4 y Release)]] — `planned`
+
+## Sesiones Recientes
+
+- [[2026-12-20-451398c6|2026-12-20 — Cimientos, Skills y Vault Obsidian]]
+
+## Protocolo de lectura rápida
+
+1. Entra por este índice antes de abrir cualquier otro archivo en `docs/`.
+2. Abre solo el nodo de la fase activa o la sesión pertinente.
+3. Para buscar código, símbolos, dependencias o impacto, usa **Graphify** antes de leer múltiples archivos completos.
