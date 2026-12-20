@@ -1,0 +1,47 @@
+---
+title: Roadmap Pendiente (Fases 2–4 y Release)
+type: phase
+phase: 2
+status: planned
+updated: 2026-12-20
+tags:
+  - fase
+  - roadmap
+---
+
+# Roadmap Pendiente (Fases 2–4 y Release)
+
+Volver a [[index|Índice]] · Anterior: [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]]
+
+> [!note] División progresiva
+> Al iniciar cada fase (p. ej. Fase 2 o Fase 3), crear su nodo dedicado `docs/fases/fase-N-<slug>.md`, mover sus checkboxes allí y enlazarlo desde [[index|Índice]].
+
+## Prerrequisito Fase 2 — Toolchain Rust
+
+- [ ] Instalar Visual Studio 2022 Build Tools (carga `Microsoft.VisualStudio.Workload.VCTools`).
+- [ ] Instalar `rustup` (`rustc` + `cargo`).
+- [ ] Instalar `cargo-audit` y `cargo-deny` (`cargo install --locked cargo-audit cargo-deny`).
+
+## Fase 2 — Daemon Único y Proxy MCP en Rust (`crates/{core,adapters,server}`)
+
+- [ ] **2.1 Workspace + Core base:** `Cargo.toml` (workspace + lints `clippy` deny + `profile.release` abort/overflow-checks), `crates/core` (`#![forbid(unsafe_code)]`, `model.rs`, `scrub.rs` Secret Scrubber MCP01 + tests unitarios).
+- [ ] **2.2 Persistencia, Verificador y Políticas:** `crates/core` (`store.rs` SQLite WAL + worker `spawn_blocking` tras canal acotado, `verifier.rs` determinista 0 tokens, `policy.rs` allowlist/anti-TOCTOU/rate-limit/circuit-breaker/ASI01 + tests).
+- [ ] **2.3 Adaptadores de fuentes:** `crates/adapters` (`#![forbid(unsafe_code)]`, utilidades FS seguras CWE-59 + límite duro de bytes por línea, `headless_ndjson.rs` con `notify` + rescan por offset, `antigravity_transcript.rs`, `process_monitor.rs` + tests con fixtures).
+- [ ] **2.4 Servidor Daemon + IPC + MCP + Web:** `crates/server` (`ipc.rs` Windows Named Pipe con DACL SDDL y `// SAFETY:`, `web.rs` `axum` en `127.0.0.1` con validación `Host`/`Origin`/nonce/cookie `HttpOnly; SameSite=Strict`/WS, `mcp.rs` vía `rmcp` `transport-io`, `main.rs` `--mode daemon|mcp` y `--open` + tests de seguridad).
+
+## Fase 3 — Frontend Autocontenido (`ui/`) y Plugin Antigravity
+
+- [ ] **3.1 Esqueleto UI:** inicializar `ui/` (Preact + TypeScript + Vite + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps`) respetando `ui/.npmrc`, verificar `pnpm audit` y bundle único `< 1 MiB` (objetivo `< 300 KB`).
+- [ ] **3.2 Transporte dual y seguridad UI:** `src/transport.ts` (MCP App vs WebSocket standalone + pantalla de desbloqueo), validación estricta `http://`/`https://`, cero `innerHTML` inseguro + tests unitarios.
+- [ ] **3.3 Cuadrícula (Canvas) y barra global:** SVG Bézier padre→hijo, pan/zoom/grid/fit, barra lateral, higiene automática 2h, vista lista/árbol compacta para `aux_pane`, barra superior con cuota global y widget `VERIFICADOR: ACTIVO`.
+- [ ] **3.4 Pestañas y control HITL:** `Historial`, `Tareas y Alertas`, drawer `Inspeccionar` / `Cómo resolver` y modal de confirmación HITL para `Interrumpir`.
+- [ ] **3.5 Empaquetado plugin:** `dist/plugin/` (`plugin.json`, `mcp_config.json`, binario) + `scripts/install-plugin.ps1`.
+
+## Fase 4 — Streaming en Vivo (Godot Runner)
+
+- [ ] **4.1** Actualizar `run-daily-godot-research.ps1` para escritura en streaming línea a línea hacia `.ndjson` manteniendo 100% ASCII puro y auditoría post-ejecución; validar con `Parser::ParseFile`.
+
+## Cierre y Release `v0.1.0`
+
+- [ ] Verificación completa Rust + UI + pruebas manuales (`--open` y MCP App en Antigravity).
+- [ ] Code review 5 ejes (`code-review-and-quality`), promoción `develop` → `main` y etiqueta `v0.1.0`.

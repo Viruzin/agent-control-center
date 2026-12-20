@@ -1,16 +1,35 @@
+---
+title: Estándares de Documentación AI-Ready
+type: reference
+status: active
+updated: 2026-12-20
+tags:
+  - referencia
+  - estandares
+---
+
 # DOC_STANDARDS.md — Estándares de Documentación AI-Ready
+
+Volver a [[index|Índice]]
 
 > Guía bajo demanda (*on-demand*) para mantener la documentación del proyecto precisa, liviana en tokens y libre de deriva (*drift*). No duplica reglas de `AGENTS.md`, `SECURITY_STANDARDS.md` ni `GEMINI.md`.
 
 ## Principios
 
 1. **Progressive disclosure y control de *context rot*:** mantener `AGENTS.md` compacto (30–45 líneas) como índice ejecutable que se carga en cada sesión; mover guías detalladas a `docs/` para lectura bajo demanda.
-2. **Fuente Única de Verdad (SSOT):** cada regla, estado o decisión vive en un solo archivo. Enlazar por ruta en lugar de copiar bloques entre documentos.
+2. **Fuente Única de Verdad (SSOT):** cada regla, estado o decisión vive en un solo archivo. Enlazar con `[[wikilinks]]` dentro de `docs/` (y por ruta fuera de él) en lugar de copiar bloques entre documentos.
 3. **Documentar solo lo no inferible del código:** priorizar comandos con flags exactos (verificación determinista pass/fail), quirks del entorno, límites claros (*siempre / preguntar / nunca*) e invariantes críticos. Evitar árboles manuales de carpetas o índices que caducan rápido; preferir exploración *just-in-time* sobre el repositorio.
 4. **Ejemplos breves sobre prosa abstracta:** para convenciones de código o contratos, mostrar un snippet mínimo real en lugar de párrafos extensos.
 5. **ADRs cortos e inmutables para el "por qué":** registrar decisiones arquitectónicas difíciles de revertir en `docs/adr/NNNN-slug.md` (crear la carpeta solo al escribir el primer ADR, sin *ghost scaffolding*). Un ADR aceptado nunca se edita; si cambia la decisión, crear uno nuevo con `Supersedes: NNNN`.
 6. **Anti-drift en el mismo cambio:** actualizar la documentación afectada en la misma rama y commit que el código. Respaldar las reglas críticas con checks deterministas (`clippy`, `deny.toml`, tests) y no depender únicamente de texto.
-7. **Higiene de sesión:** en tareas complejas, investigar y planificar antes de editar; delegar exploraciones amplias a subagentes; compactar o iniciar sesión nueva apoyándose en `BITACORA.md` para preservar continuidad sin ruido.
+7. **Higiene de sesión:** en tareas complejas, investigar y planificar antes de editar; delegar exploraciones amplias a subagentes; compactar o iniciar sesión nueva apoyándose en [[index|docs/index.md]] y los nodos de `docs/sesiones/` para preservar continuidad sin ruido.
+
+## Protocolo de Lectura Selectiva (Ahorro de Tokens)
+
+1. Entrar siempre por [[index|docs/index.md]] (~40 líneas) antes de abrir cualquier otro archivo de `docs/`.
+2. Abrir únicamente el nodo de la fase activa (`docs/fases/...`) o la última sesión (`docs/sesiones/...`) según el objetivo.
+3. Para buscar decisiones o historial en múltiples notas, filtrar primero por frontmatter YAML / `Select-String` (o `obsidian search` si Obsidian está abierto) y leer solo el archivo o rango de líneas relevante.
+4. Para explorar código, símbolos, dependencias, impacto o memoria del repo, consultar **Graphify** antes de leer múltiples archivos completos.
 
 ## Mapa SSOT del Proyecto
 
@@ -18,14 +37,27 @@
 | :--- | :--- | :--- |
 | `AGENTS.md` | Reglas operativas, prohibiciones, comandos de verificación, enlaces SSOT y skills clave (30–45 líneas) | Explicaciones extensas, historial de sesiones, guías paso a paso |
 | `plan.md` | Arquitectura objetivo, alcance V1 y plan maestro por fases | Log diario de commits ni duplicado de reglas |
-| `BITACORA.md` | Estado verificado del entorno, checklist de tareas hechas/pendientes, catálogo de skills e historial por `Conversation ID` | Reglas técnicas detalladas ni copias de `DOC_STANDARDS.md` |
-| `docs/DOC_STANDARDS.md` | Principios de documentación AI-ready, mapa SSOT y plantilla ADR | Reglas de seguridad (`SECURITY_STANDARDS.md`) ni estilo de JSDoc (`GEMINI.md`) |
+| `docs/index.md` | MOC compacto del vault Obsidian: estado del entorno, enlaces a fases, sesiones y vistas | Historial extenso de sesiones ni checklists largos |
+| `docs/fases/*.md` | Checklists, decisiones y progreso propio de cada fase/feature | Duplicado de sesiones completas |
+| `docs/sesiones/*.md` | Registro atómico por sesión con `conversation_id`, commits y verificaciones | Reglas técnicas detalladas |
+| `docs/skills-catalogo.md` | Catálogo de plugins activos, skills globales, built-ins y opcionales | Reglas operativas de `AGENTS.md` |
+| `docs/tablero.base` | Vistas de Obsidian Bases sobre frontmatter (`Fases`, `Sesiones`, `Referencias y ADRs`) | Contenido duplicado |
+| `docs/DOC_STANDARDS.md` | Principios AI-ready, lectura selectiva, mapa SSOT y plantilla ADR | Reglas de seguridad (`SECURITY_STANDARDS.md`) ni estilo de JSDoc (`GEMINI.md`) |
 | `docs/adr/NNNN-slug.md` *(bajo demanda)* | Contexto, decisión, alternativas y consecuencias de cambios irreversibles | Tareas pendientes o guías operativas mutables |
 | Código y tests | Contratos reales, tipos, docstrings y comportamiento verificable | Prosa redundante que repita nombres autoexplicativos |
 
 ## Plantilla Mínima de ADR
 
 ```markdown
+---
+title: ADR-NNNN Título corto en imperativo
+type: adr
+status: proposed
+date: YYYY-MM-DD
+tags:
+  - adr
+---
+
 # ADR-NNNN: Título corto en imperativo
 
 - **Estado:** Propuesto | Aceptado | Reemplazado por NNNN
@@ -51,7 +83,7 @@ Impacto positivo, trade-offs y riesgos asumidos.
 - [ ] ¿`AGENTS.md` sigue entre 30 y 45 líneas?
 - [ ] ¿No quedaron carpetas vacías (*ghost scaffolding*), secretos ni rutas personales hardcodeadas?
 - [ ] ¿Los comandos documentados coinciden con los verificados realmente?
-- [ ] ¿Se actualizó `BITACORA.md` si la sesión cerró un hito o cambió el estado del proyecto?
+- [ ] ¿Se actualizaron `docs/index.md`, el nodo de fase y `docs/sesiones/` si la sesión cerró un hito o cambió el estado del proyecto?
 
 ## Fuentes de Referencia
 
