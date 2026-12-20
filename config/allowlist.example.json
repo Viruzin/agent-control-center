@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "watched_sources": {
+    "headless_ndjson": [
+      {
+        "id": "daily-godot-research",
+        "label": "Investigacion diaria Godot 4+",
+        "logs_dir": "C:\\Users\\<USER>\\Documents\\Proyectos_personales\\juegoDeMierda\\tools\\daily-godot-research\\logs",
+        "lock_file": "C:\\Users\\<USER>\\Documents\\Proyectos_personales\\juegoDeMierda\\tools\\daily-godot-research\\running.lock",
+        "bitacora_file": "C:\\Users\\<USER>\\Documents\\Proyectos_personales\\juegoDeMierda\\Investigacion godot\\BITACORA.md",
+        "allowed_write_dir": "C:\\Users\\<USER>\\Documents\\Proyectos_personales\\juegoDeMierda\\Investigacion godot",
+        "allowed_extensions": [".md"],
+        "max_line_bytes": 524288
+      }
+    ],
+    "antigravity_brain_dir": "C:\\Users\\<USER>\\.gemini\\antigravity\\brain",
+    "process_names": ["agy.exe"]
+  },
+  "allowed_tasks": [
+    {
+      "id": "daily-godot-research",
+      "label": "Investigacion diaria Godot 4+",
+      "description": "Ejecuta el pipeline seguro de 3 roles (Scout -> Verificador -> Redactor .md) para Godot 4+.",
+      "executable": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "C:\\Users\\<USER>\\Documents\\Proyectos_personales\\juegoDeMierda\\tools\\daily-godot-research\\run-daily-godot-research.ps1"
+      ],
+      "working_dir": "C:\\Users\\<USER>\\Documents\\Proyectos_personales\\juegoDeMierda\\tools\\daily-godot-research",
+      "timeout_seconds": 2400,
+      "max_concurrent": 1,
+      "cooldown_seconds": 300
+    }
+  ],
+  "verifier_rules": {
+    "default_step_timeout_seconds": 900,
+    "max_consecutive_errors": 3,
+    "stale_lock_minutes": 45,
+    "enforce_allowed_extensions": true
+  },
+  "control_limits": {
+    "stop_agent_max_per_minute": 5,
+    "launch_task_max_per_minute": 3,
+    "circuit_breaker_failure_threshold": 3,
+    "circuit_breaker_reset_seconds": 120
+  }
+}
