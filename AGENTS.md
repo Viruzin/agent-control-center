@@ -33,6 +33,7 @@
 - **Verificación UI:** `pnpm install --frozen-lockfile` → `pnpm audit` → `pnpm build` (bundle único `< 1 MiB`, cero `innerHTML` inseguro).
 - **Bitácora obligatoria (`BITACORA.md`):** al cerrar cada sesión o hito, registrar fecha, `Conversation ID`, rama/commits, tareas hechas, verificaciones y pendientes.
 - **Quality gate:** cambios atómicos (~100–300 líneas por rodaja) con revisión multi-eje (`code-review-and-quality`) antes de fusionar a `develop` o `main`.
+- **Documentación AI-ready (`docs/DOC_STANDARDS.md`):** aplicar *progressive disclosure* y SSOT (cero duplicación entre archivos, sin árboles manuales que caduquen), registrar decisiones no obvias en ADRs inmutables solo cuando apliquen y actualizar docs en la misma rama que el código.
 
 ## 🧰 5. Skills Disponibles en este Proyecto
 - **Globales (`.agents/skills`):** `spec-driven-development` (contratos pre-código), `code-review-and-quality` (gate pre-merge), `debugging-and-error-recovery` (causa raíz), `git-commit` (commits convencionales), `find-skills` (nuevas capacidades).
