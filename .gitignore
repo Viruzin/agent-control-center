@@ -24,6 +24,9 @@ coverage/
 id_rsa*
 id_ed25519*
 credentials.json
+secrets.json
+*.secret
+*.token
 
 # Local runtime state, locks & logs (keep sanitized test fixtures tracked)
 runtime-token
@@ -62,3 +65,10 @@ desktop.ini
 # Obsidian local vault state
 .obsidian/
 .trash/
+
+# Local agent tooling, plugins & graph outputs
+.agents/
+.gemini/
+.claude/
+.cursor/
+graphify-out/
