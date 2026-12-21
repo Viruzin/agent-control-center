@@ -3,6 +3,8 @@ title: Fase 1 — Endurecimiento Inicial y Cimientos
 type: phase
 phase: 1
 status: done
+parent: "[[index]]"
+next: "[[roadmap-pendiente]]"
 updated: 2026-12-20
 tags:
   - fase
@@ -11,7 +13,11 @@ tags:
 
 # Fase 1 — Endurecimiento Inicial y Cimientos
 
-Volver a [[index|Índice]] · Sesión: [[2026-12-20-451398c6|2026-12-20 — Cimientos, Skills y Vault Obsidian]]
+Padre: [[index|Índice]] · Siguiente (hermano): [[roadmap-pendiente|Roadmap Pendiente]]
+
+## Hijos
+
+- Sesión: [[2026-12-20-451398c6|2026-12-20 — Cimientos, Skills y Vault Obsidian]]
 
 ## Fase 0 — Bootstrap del Repositorio
 
@@ -23,9 +29,9 @@ Volver a [[index|Índice]] · Sesión: [[2026-12-20-451398c6|2026-12-20 — Cimi
 - [x] Crear `ui/.npmrc` (`ignore-scripts=true`, `save-exact=true`, `engine-strict=true`, `minimum-release-age=1440`).
 - [x] Crear `deny.toml` (formato v2 para `cargo deny check`).
 - [x] Crear `config/allowlist.example.json` (plantilla sanitizada sin rutas personales).
-- [x] Crear registro inicial con trazabilidad por `Conversation ID`, quality gate y catálogo de skills (`142ba28`, `846b3d4`).
-- [x] Crear [[DOC_STANDARDS|docs/DOC_STANDARDS.md]] (buenas prácticas AI-ready, SSOT y plantilla ADR) y enlazarlo desde `AGENTS.md` (`818dfb8`, `9711e98`).
-- [x] Migrar registro monolítico a vault modular de Obsidian en `docs/`, añadir `.obsidian/` y `.trash/` a `.gitignore`, corregir duplicación en `AGENTS.md` (origen: `d251e24`) y sincronizar `develop` con `origin/develop`.
+- [x] Crear registro inicial con trazabilidad por `Conversation ID`, quality gate y `docs/skills-catalogo.md` (`142ba28`, `846b3d4`).
+- [x] Crear `docs/DOC_STANDARDS.md` (buenas prácticas AI-ready, SSOT y plantilla ADR) y enlazarlo desde `AGENTS.md` (`818dfb8`, `9711e98`).
+- [x] Migrar registro monolítico a vault modular de Obsidian en `docs/` (`index.md`, `tablero.base`, `skills-catalogo.md`), añadir `.obsidian/` y `.trash/` a `.gitignore`, corregir duplicación en `AGENTS.md` (origen: `d251e24`) y sincronizar `develop` con `origin/develop`.
 
 ## Decisiones clave
 

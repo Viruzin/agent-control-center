@@ -33,7 +33,7 @@
 - **Verificación UI:** `pnpm install --frozen-lockfile` → `pnpm audit` → `pnpm build` (bundle único `< 1 MiB`, cero `innerHTML` inseguro).
 - **Bitácora modular (`docs/index.md`):** al cerrar cada sesión o hito, registrar el nodo en `docs/sesiones/` (con `conversation_id` en frontmatter) y actualizar `docs/index.md` y el nodo de la fase en `docs/fases/`.
 - **Quality gate:** cambios atómicos (~100–300 líneas por rodaja) con revisión multi-eje (`code-review-and-quality`) antes de fusionar a `develop` o `main`.
-- **Documentación AI-ready (`docs/DOC_STANDARDS.md`):** aplicar *progressive disclosure*, SSOT y lectura selectiva (entrar por `docs/index.md`, abrir solo el nodo necesario o usar `Graphify` para código); usar wikilinks `[[...]]` en `docs/`, ADRs inmutables bajo demanda y actualizar docs en la misma rama que el código.
+- **Documentación AI-ready (`docs/DOC_STANDARDS.md`):** aplicar *progressive disclosure*, SSOT y lectura selectiva (entrar por `docs/index.md`, abrir solo el nodo necesario o usar `Graphify` para código); estructurar `docs/` como árbol/cadenas limpias en YAML (`parent` para hijos, `prev`/`next` para hermanos, sin enlaces cruzados que ensucien el grafo), crear ADRs inmutables bajo demanda y actualizar docs en la misma rama que el código.
 
 ## 🧰 5. Skills Disponibles en este Proyecto
 - **Globales (`.agents/skills`):** `spec-driven-development` (contratos pre-código), `code-review-and-quality` (gate pre-merge), `debugging-and-error-recovery` (causa raíz), `git-commit` (commits convencionales), `find-skills` (nuevas capacidades).
