@@ -2,6 +2,7 @@
 title: Catálogo de Skills y Plugins
 type: reference
 status: active
+parent: "[[index]]"
 updated: 2026-12-20
 tags:
   - referencia
@@ -10,14 +11,15 @@ tags:
 
 # Catálogo de Skills y Plugins
 
-Volver a [[index|Índice]]
+Padre: [[index|Índice]]
 
 ## 1. Plugins activos en Antigravity
 
 | Plugin | Estado | Aporte al proyecto |
 | :--- | :--- | :--- |
-| **Obsidian** | Instalado + app local | Gestiona el vault `docs/` con `obsidian-markdown`, `obsidian-bases` y `obsidian-cli` |
+| **Obsidian** | Instalado + app local | Gestiona el vault `docs/` (`tablero.base`, `DOC_STANDARDS.md`) con `obsidian-markdown`, `obsidian-bases` y `obsidian-cli` |
 | **Graphify** | Conectado (`index: ready`) | Búsqueda indexada de símbolos, dependencias, impacto y memoria de `Viruzin/agent-control-center` sin leer archivos completos |
+| **project-verifier** | Local (`.agents/plugins/project-verifier/`) | Subagente híbrido `verifier` (`v0.2.1`) con `references/criteria.md` (objetivo, buenas prácticas y ciberseguridad), máx. 2 ciclos de corrección (3.ª revisión registra pendientes sin bucle) y hook `Stop` para código, docs y planes |
 
 ## 2. Skills instaladas en `.agents/skills` (globales)
 
@@ -28,6 +30,7 @@ Volver a [[index|Índice]]
 | `debugging-and-error-recovery` | Ante fallos de compilación, tests, Tokio/Named Pipes o Vite | Diagnóstico sistemático de causa raíz en lugar de parches por prueba y error |
 | `git-commit` | Al cerrar cada unidad lógica | Conventional Commits atómicos y staging ordenado |
 | `find-skills` | Al detectar un vacío de capacidad puntual | Descubrir skills verificadas en `skills.sh` |
+| `obsidian-project-vault` | Al configurar u organizar Obsidian en cualquier proyecto | Inicializa vaults `docs/` AI-ready (`~/.gemini/config/skills/`), ajustes `.obsidian/`, `tablero.base` y reglas de grafo |
 
 ## 3. Skills built-in de Antigravity críticas para este stack
 

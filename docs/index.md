@@ -33,12 +33,11 @@ tags:
 
 ## Fases
 
-- [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]] — `done`
-- [[roadmap-pendiente|Roadmap Pendiente (Fases 2–4 y Release)]] — `planned`
+- [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]] — `done` (siguiente: `docs/fases/roadmap-pendiente.md` — `planned`)
 
 ## Sesiones Recientes
 
-- [[2026-12-20-451398c6|2026-12-20 — Cimientos, Skills y Vault Obsidian]]
+- `docs/sesiones/2026-12-20-451398c6.md` — hija de Fase 1 (consultar todas en [[tablero.base|Tablero]] → vista *Sesiones*).
 
 ## Protocolo de lectura rápida
 

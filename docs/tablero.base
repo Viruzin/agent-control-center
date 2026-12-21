@@ -1,51 +1,43 @@
 filters:
   and:
-    - 'file.ext == "md"'
-    - 'type != null'
-
+    - file.ext == "md"
+    - type != null
 properties:
   note.title:
-    displayName: "Título"
+    displayName: Título
   note.type:
-    displayName: "Tipo"
+    displayName: Tipo
   note.phase:
-    displayName: "Fase"
+    displayName: Fase
   note.status:
-    displayName: "Estado"
+    displayName: Estado
   note.date:
-    displayName: "Fecha"
+    displayName: Fecha
   note.updated:
-    displayName: "Actualizado"
+    displayName: Actualizado
   note.conversation_id:
-    displayName: "Conversation ID"
+    displayName: Conversation ID
   note.branch:
-    displayName: "Rama"
-
+    displayName: Rama
 views:
   - type: table
-    name: "Fases"
+    name: Fases
     filters:
       and:
-        - 'type == "phase"'
-    sort:
-      - property: phase
-        direction: ASC
+        - type == "phase"
     order:
       - file.name
       - phase
       - status
       - updated
-
+    sort:
+      - property: phase
+        direction: ASC
   - type: table
-    name: "Sesiones"
+    name: Sesiones
     filters:
       and:
-        - 'type == "session"'
-    sort:
-      - property: date
-        direction: DESC
-      - property: file.name
-        direction: DESC
+        - type == "session"
     order:
       - file.name
       - date
@@ -53,18 +45,22 @@ views:
       - phase
       - status
       - branch
-
+    sort:
+      - property: date
+        direction: DESC
+      - property: file.name
+        direction: DESC
   - type: table
-    name: "Referencias y ADRs"
+    name: Referencias y ADRs
     filters:
       or:
-        - 'type == "reference"'
-        - 'type == "adr"'
-    sort:
-      - property: file.name
-        direction: ASC
+        - type == "reference"
+        - type == "adr"
     order:
       - file.name
       - type
       - status
       - updated
+    sort:
+      - property: file.name
+        direction: ASC
