@@ -19,9 +19,9 @@ Anterior (hermano): [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimie
 
 ## Prerrequisito Fase 2 — Toolchain Rust
 
-- [ ] Instalar Visual Studio 2022 Build Tools (carga `Microsoft.VisualStudio.Workload.VCTools`).
-- [ ] Instalar `rustup` (`rustc` + `cargo`).
-- [ ] Instalar `cargo-audit` y `cargo-deny` (`cargo install --locked cargo-audit cargo-deny`).
+- [x] Instalar Visual Studio 2022 Build Tools (carga `Microsoft.VisualStudio.Workload.VCTools`) — `17.14.47`, MSVC `14.44.35207`.
+- [x] Instalar `rustup` (`rustc` + `cargo`) — `rustup 1.29.3`, `rustc 1.100.1`, `cargo 1.100.1` (`clippy`, `rustfmt`).
+- [x] Instalar `cargo-audit` y `cargo-deny` (`cargo install --locked cargo-audit cargo-deny`) — `cargo-audit 0.23.0`, `cargo-deny 0.22.3`.
 
 ## Fase 2 — Daemon Único y Proxy MCP en Rust (`crates/{core,adapters,server}`)
 
