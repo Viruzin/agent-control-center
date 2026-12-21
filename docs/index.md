@@ -19,10 +19,10 @@ tags:
 | **Node.js / pnpm** | Instalado | `node v24.14.0`, `pnpm 10.33.0` |
 | **Obsidian + Plugin** | Instalado | Vault local en `docs/` (`.obsidian/` ignorado en Git) |
 | **Graphify** | `ready` | `Viruzin/agent-control-center` indexado |
-| **VS 2022 Build Tools (C++)** | **Pendiente** | Bloquea compilación MSVC en Fase 2 |
-| **Rust (`rustup` / `rustc` / `cargo`)** | **Pendiente** | Bloquea Fase 2 (`cargo_bin_exists: False`) |
-| **Auditoría Rust (`cargo-audit`, `cargo-deny`)** | **Pendiente** | Instalar tras `rustup` |
-| **Git / Remoto** | Sincronizado | Rama `develop` → `origin/develop` (`main` intacto) |
+| **VS 2022 Build Tools (C++)** | Instalado | `17.14.47` (MSVC `14.44.35207`, `link.exe` x64 y Windows SDK) |
+| **Rust (`rustup` / `rustc` / `cargo`)** | Instalado | `rustup 1.29.3`, `rustc 1.100.1`, `cargo 1.100.1` (`clippy`, `rustfmt`) |
+| **Auditoría Rust (`cargo-audit`, `cargo-deny`)** | Instalado | `cargo-audit 0.23.0`, `cargo-deny 0.22.3` |
+| **Git / Remoto** | Pendiente push | Rama `develop` por delante de `origin/develop` (`main` intacto) |
 
 ## Vistas y Referencias
 
