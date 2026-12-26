@@ -2,7 +2,7 @@
 title: Agent Control Center — Índice
 type: index
 status: active
-updated: 2026-12-20
+updated: 2026-12-26
 tags:
   - moc
   - project
@@ -29,6 +29,7 @@ tags:
 - [[tablero.base|Tablero de Fases y Sesiones]]
 - [[DOC_STANDARDS|Estándares de Documentación AI-Ready]]
 - [[skills-catalogo|Catálogo de Skills y Plugins]]
+- [[scout-log|Scout Log — Investigación Técnica]]
 - [[prototipo_img/Gemini_Generated_Image_89294407f0f0f77c.jpeg|Prototipo Visual]]
 
 ## Fases
