@@ -7,7 +7,9 @@ import {
   TWO_HOURS_MS,
   applyIncrementalEvent,
   applySnapshot,
+  computeAutoLayout,
   createInitialDashboardState,
+  isDashboardActiveAgent,
   isVisibleOnCanvas,
 } from "../src/state.ts";
 import { createDualTransport, type McpAppClientLike } from "../src/transport.ts";
@@ -99,7 +101,7 @@ test("source files contain zero innerHTML or dangerouslySetInnerHTML", () => {
   }
 });
 
-test("2-hour canvas hygiene hides old completed cards unless pinned", () => {
+test("active-only dashboard hides unpinned completed/stopped sessions unless pinned or alerted", () => {
   const now = 1_766_800_000_000;
   const oldDone = sampleAgent({
     id: "old-1",
@@ -113,9 +115,22 @@ test("2-hour canvas hygiene hides old completed cards unless pinned", () => {
     completed_at_ms: now - 60_000,
     updated_at_ms: now - 60_000,
   });
+  const stoppedAgent = sampleAgent({
+    id: "stopped-1",
+    status: "stopped",
+    completed_at_ms: now - 10_000,
+    updated_at_ms: now - 10_000,
+  });
+  const idleAgent = sampleAgent({ id: "idle-1", status: "idle" });
+  const blockedAgent = sampleAgent({ id: "blocked-1", status: "blocked_auth" });
+  const activeAgent = sampleAgent({ id: "active-1", status: "active" });
 
-  const unacked = new Set<string>();
+  const unacked = new Set<string>(["stopped-1"]);
   assert.equal(isVisibleOnCanvas(oldDone, undefined, unacked, now), false);
+  assert.equal(isDashboardActiveAgent(oldDone, undefined, unacked), false);
+  assert.equal(isVisibleOnCanvas(recentDone, undefined, unacked, now), false);
+  assert.equal(isDashboardActiveAgent(recentDone, undefined, unacked), false);
+
   assert.equal(
     isVisibleOnCanvas(
       oldDone,
@@ -125,16 +140,41 @@ test("2-hour canvas hygiene hides old completed cards unless pinned", () => {
     ),
     true,
   );
-  assert.equal(isVisibleOnCanvas(recentDone, undefined, unacked, now), true);
   assert.equal(
-    isVisibleOnCanvas(
-      recentDone,
-      { agent_id: "recent-1", x: 0, y: 0, pinned: false, hidden: true, updated_at_ms: now },
+    isDashboardActiveAgent(
+      oldDone,
+      { agent_id: "old-1", x: 0, y: 0, pinned: true, hidden: false, updated_at_ms: now },
       unacked,
-      now,
+    ),
+    true,
+  );
+  assert.equal(
+    isDashboardActiveAgent(
+      oldDone,
+      { agent_id: "old-1", x: 0, y: 0, pinned: true, hidden: true, updated_at_ms: now },
+      unacked,
     ),
     false,
   );
+
+  // Unacked alert keeps stopped/completed visible until acknowledged.
+  assert.equal(isVisibleOnCanvas(stoppedAgent, undefined, unacked, now), true);
+  assert.equal(isDashboardActiveAgent(stoppedAgent, undefined, unacked), true);
+
+  // Live statuses stay visible unless explicitly hidden.
+  for (const agent of [activeAgent, idleAgent, blockedAgent]) {
+    assert.equal(isVisibleOnCanvas(agent, undefined, unacked, now), true);
+    assert.equal(isDashboardActiveAgent(agent, undefined, unacked), true);
+    assert.equal(
+      isVisibleOnCanvas(
+        agent,
+        { agent_id: agent.id, x: 0, y: 0, pinned: false, hidden: true, updated_at_ms: now },
+        unacked,
+        now,
+      ),
+      false,
+    );
+  }
 });
 
 test("state reducer applies snapshots and incremental events", () => {
@@ -337,4 +377,35 @@ test("Standalone transport mode detects 401 locked state and posts actions over 
   assert.equal(fetchCalls[5]?.url, "/api/actions/ack");
   assert.equal(fetchCalls[7]?.url, "/api/canvas");
   wsTransport.stop();
+});
+
+test("computeAutoLayout distributes standalone roots in a 3-column grid and keeps parent-child trees", () => {
+  const agents: AgentNode[] = [
+    sampleAgent({ id: "tree-parent", updated_at_ms: 5000 }),
+    sampleAgent({ id: "tree-child", parent_id: "tree-parent", updated_at_ms: 4900 }),
+    sampleAgent({ id: "solo-old", updated_at_ms: 1000 }),
+    sampleAgent({ id: "solo-new", updated_at_ms: 4000 }),
+    sampleAgent({ id: "solo-2", updated_at_ms: 3000 }),
+    sampleAgent({ id: "solo-3", updated_at_ms: 2000 }),
+    sampleAgent({ id: "solo-4", updated_at_ms: 1500 }),
+  ];
+
+  const pos = computeAutoLayout(agents);
+  assert.ok((pos["tree-child"]?.x ?? 0) > (pos["tree-parent"]?.x ?? 0));
+
+  const soloNew = pos["solo-new"];
+  const solo2 = pos["solo-2"];
+  const solo3 = pos["solo-3"];
+  const solo4 = pos["solo-4"];
+  const soloOld = pos["solo-old"];
+  assert.ok(soloNew && solo2 && solo3 && solo4 && soloOld);
+  // First 3 solo roots share row below tree with distinct x columns
+  assert.equal(soloNew.y, solo2.y);
+  assert.equal(solo2.y, solo3.y);
+  assert.ok(soloNew.x < solo2.x && solo2.x < solo3.x);
+  // 4th and 5th wrap to next row
+  assert.ok(solo4.y > soloNew.y);
+  assert.equal(solo4.x, soloNew.x);
+  assert.equal(soloOld.y, solo4.y);
+  assert.ok((pos["tree-parent"]?.y ?? 9999) < soloNew.y);
 });

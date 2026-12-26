@@ -118,6 +118,7 @@ pub async fn bind_loopback_listener(port: u16) -> Result<TcpListener, ServerErro
 pub fn build_web_router(state: WebState) -> Router {
     Router::new()
         .route("/", get(index_handler))
+        .route("/favicon.ico", get(favicon_handler))
         .route("/auth", get(auth_handler))
         .route("/api/health", get(health_handler))
         .route("/api/state", get(state_handler))
@@ -319,6 +320,10 @@ async fn index_handler(State(state): State<WebState>, headers: HeaderMap) -> Res
 
 async fn health_handler() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
+}
+
+async fn favicon_handler() -> StatusCode {
+    StatusCode::NO_CONTENT
 }
 
 async fn state_handler(

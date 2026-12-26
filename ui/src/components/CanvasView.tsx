@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { roleLabel, statusLabel } from "../format.js";
-import { computeAutoLayout, isVisibleOnCanvas } from "../state.js";
+import { computeAutoLayout, isDashboardActiveAgent, isVisibleOnCanvas } from "../state.js";
 import type { AgentNode, Alert, CanvasNodeState } from "../types.js";
 import { AgentCard } from "./AgentCard.js";
 
@@ -15,6 +15,7 @@ interface CanvasViewProps {
   onRequestStop: (agent: AgentNode) => void;
   onUpdateLayout: (nodes: CanvasNodeState[]) => void;
   onOpenExternal: (url: string) => void;
+  onOpenHistory?: () => void;
 }
 
 interface ViewBox {
@@ -39,6 +40,7 @@ export function CanvasView({
   onRequestStop,
   onUpdateLayout,
   onOpenExternal,
+  onOpenHistory,
 }: CanvasViewProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 1200, height: 720 });
@@ -138,18 +140,43 @@ export function CanvasView({
     return list;
   }, [visibleAgents, visibleIds, resolvedPositions]);
 
+  const sidebarAgents = useMemo(() => {
+    const rank = (status: AgentNode["status"]): number => {
+      switch (status) {
+        case "active":
+        case "blocked_auth":
+        case "open_question":
+        case "error":
+          return 0;
+        case "idle":
+          return 1;
+        case "completed":
+        case "stopped":
+          return 2;
+      }
+    };
+    return agents
+      .filter((a) => isDashboardActiveAgent(a, canvasNodes[a.id], unackedAgentIds))
+      .sort(
+        (a, b) =>
+          rank(a.status) - rank(b.status) ||
+          b.updated_at_ms - a.updated_at_ms ||
+          a.id.localeCompare(b.id),
+      );
+  }, [agents, canvasNodes, unackedAgentIds]);
+
   const filteredSidebarAgents = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) {
-      return agents;
+      return sidebarAgents;
     }
-    return agents.filter(
+    return sidebarAgents.filter(
       (a) =>
         a.name.toLowerCase().includes(q) ||
         a.id.toLowerCase().includes(q) ||
         (a.current_task ?? "").toLowerCase().includes(q),
     );
-  }, [agents, search]);
+  }, [sidebarAgents, search]);
 
   function fitToView(): void {
     if (visibleAgents.length === 0) {
@@ -343,7 +370,7 @@ export function CanvasView({
             value={search}
             onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
           />
-          <span class="hygiene-note">Higiene 2h · {ordered.length} visibles</span>
+          <span class="hygiene-note">Solo activos y fijados · {ordered.length} visibles</span>
         </div>
         {ordered.length === 0 ? (
           <div class="empty-state">
@@ -389,7 +416,7 @@ export function CanvasView({
       {sidebarOpen && (
         <aside class="canvas-sidebar" aria-label="Control del lienzo">
           <div class="sidebar-head">
-            <h2>Agentes ({agents.length})</h2>
+            <h2>Agentes Activos ({sidebarAgents.length})</h2>
             <button
               type="button"
               class="btn btn-ghost btn-xs"
@@ -413,9 +440,15 @@ export function CanvasView({
             <button type="button" class="btn btn-ghost btn-xs" onClick={hideAll}>
               Ocultar Todos
             </button>
+            {onOpenHistory && (
+              <button type="button" class="btn btn-ghost btn-xs" onClick={onOpenHistory}>
+                Ver Historial
+              </button>
+            )}
           </div>
           <p class="hygiene-note">
-            Higiene automática 2h: oculta completados antiguos no fijados.
+            Solo agentes activos y fijados. Conversaciones y tareas completadas se archivan en
+            Historial.
           </p>
           <ul class="sidebar-list">
             {filteredSidebarAgents.map((agent) => {
@@ -552,11 +585,15 @@ export function CanvasView({
 
         {visibleAgents.length === 0 && (
           <div class="canvas-empty-overlay">
-            <p>Sin agentes activos en el lienzo (higiene 2h activa).</p>
+            <p>No hay agentes activos en el lienzo.</p>
             <p class="muted">
-              Usa <strong>Historial</strong> o <strong>Tareas y Alertas</strong> para restaurar o
-              lanzar ejecuciones.
+              Conversaciones y tareas completadas se guardan en <strong>Historial</strong>.
             </p>
+            {onOpenHistory && (
+              <button type="button" class="btn btn-secondary btn-xs" onClick={onOpenHistory}>
+                Ver Historial
+              </button>
+            )}
           </div>
         )}
       </div>

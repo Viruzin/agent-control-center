@@ -738,7 +738,9 @@ impl HeadlessNdjsonAdapter {
     }
 }
 
-async fn poll_agy_usage(agy_exe: &Path, now_ms: i64) -> Result<Vec<QuotaBucket>, AdapterError> {
+/// Runs `agy usage --json` directly (no shell) with a hard stdout cap and timeout, returning
+/// parsed global quota buckets.
+pub async fn poll_agy_usage(agy_exe: &Path, now_ms: i64) -> Result<Vec<QuotaBucket>, AdapterError> {
     let mut cmd = Command::new(agy_exe);
     cmd.args(["usage", "--json"])
         .stdin(Stdio::null())

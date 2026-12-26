@@ -468,11 +468,30 @@ fn process_monitor_tracks_tree_exit_and_antitoctou() -> TestResult {
                 memory_bytes: Some(64_000_000),
             },
             ObservedProcess {
-                pid: 200,
+                pid: 150,
                 parent_pid: Some(100),
-                name: "helper.exe".to_owned(),
+                name: "powershell.exe".to_owned(),
+                start_time_secs: 1002,
+                executable_path: "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+                    .to_owned(),
+                cpu_percent: Some(0.2),
+                memory_bytes: Some(12_000_000),
+            },
+            ObservedProcess {
+                pid: 160,
+                parent_pid: Some(150),
+                name: "conhost.exe".to_owned(),
+                start_time_secs: 1003,
+                executable_path: "C:\\Windows\\System32\\conhost.exe".to_owned(),
+                cpu_percent: Some(0.0),
+                memory_bytes: Some(2_000_000),
+            },
+            ObservedProcess {
+                pid: 200,
+                parent_pid: Some(150),
+                name: "agy.exe".to_owned(),
                 start_time_secs: 1005,
-                executable_path: "C:\\Apps\\helper.exe".to_owned(),
+                executable_path: "C:\\Apps\\agy.exe".to_owned(),
                 cpu_percent: Some(0.5),
                 memory_bytes: Some(8_000_000),
             },
@@ -500,6 +519,19 @@ fn process_monitor_tracks_tree_exit_and_antitoctou() -> TestResult {
         EventKind::AgentUpserted { node }
             if node.id == "proc:200:1005" && node.parent_id.as_deref() == Some("proc:100:1000")
     )));
+    assert!(first.iter().any(|ev| matches!(
+        &ev.kind,
+        EventKind::AgentUpserted { node }
+            if node.id == "proc:100:1000" && node.parent_id.is_none()
+    )));
+    assert!(first.iter().all(|ev| match &ev.kind {
+        EventKind::AgentUpserted { node } => {
+            !node.name.eq_ignore_ascii_case("powershell.exe")
+                && !node.name.eq_ignore_ascii_case("conhost.exe")
+                && !node.name.eq_ignore_ascii_case("notepad.exe")
+        }
+        _ => true,
+    }));
 
     // Anti-TOCTOU verification through ProcessInspector.
     let expected = monitor
