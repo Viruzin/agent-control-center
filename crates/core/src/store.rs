@@ -2,7 +2,7 @@
 //! in-memory live registry (`std::sync::RwLock` never held across `.await`), bounded
 //! broadcast event bus, append-only audit log triggers, and mandatory MCP01 scrubbing.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -15,7 +15,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 use crate::model::{
-    AgentNode, Alert, AuditEntry, CanvasNodeState, EventKind, NormalizedEvent, QuotaBucket,
+    AgentNode, AgentRole, AgentStatus, Alert, AuditEntry, CanvasNodeState, EventKind,
+    NormalizedEvent, ProviderKind, QuotaBucket,
 };
 use crate::scrub::SecretScrubber;
 
@@ -129,7 +130,11 @@ impl Registry {
     fn apply_event(&mut self, event: &NormalizedEvent) {
         match &event.kind {
             EventKind::AgentUpserted { node } => {
-                self.agents.insert(node.id.clone(), (**node).clone());
+                if let Some(existing) = self.agents.get_mut(&node.id) {
+                    merge_agent_node(existing, node);
+                } else {
+                    self.agents.insert(node.id.clone(), (**node).clone());
+                }
             }
             EventKind::QuotaUpdated { buckets } => {
                 self.quotas = buckets.clone();
@@ -137,29 +142,59 @@ impl Registry {
             EventKind::StatusChanged { status, reason } => {
                 if let Some(node) = self.agents.get_mut(&event.agent_id) {
                     node.status = *status;
-                    node.updated_at_ms = event.timestamp_ms;
-                    if let Some(r) = reason {
-                        node.blocked_reason = Some(r.clone());
+                    node.updated_at_ms = node.updated_at_ms.max(event.timestamp_ms);
+                    match status {
+                        AgentStatus::BlockedAuth
+                        | AgentStatus::OpenQuestion
+                        | AgentStatus::Error => {
+                            if let Some(r) = reason {
+                                node.blocked_reason = Some(r.clone());
+                            }
+                        }
+                        AgentStatus::Active
+                        | AgentStatus::Idle
+                        | AgentStatus::Completed
+                        | AgentStatus::Stopped => {
+                            node.blocked_reason = None;
+                        }
+                    }
+                    match status {
+                        AgentStatus::Completed | AgentStatus::Stopped => {
+                            node.completed_at_ms = Some(event.timestamp_ms);
+                        }
+                        AgentStatus::Active => {
+                            node.completed_at_ms = None;
+                        }
+                        AgentStatus::Idle
+                        | AgentStatus::BlockedAuth
+                        | AgentStatus::OpenQuestion
+                        | AgentStatus::Error => {}
                     }
                 }
             }
             EventKind::StepsUpdated { steps } => {
                 if let Some(node) = self.agents.get_mut(&event.agent_id) {
                     node.steps = steps.clone();
-                    node.updated_at_ms = event.timestamp_ms;
+                    node.updated_at_ms = node.updated_at_ms.max(event.timestamp_ms);
                 }
             }
             EventKind::ToolStarted { activity } => {
                 if let Some(node) = self.agents.get_mut(&event.agent_id) {
                     node.current_tool = Some(activity.clone());
+                    if let Some(path) = &activity.target_path {
+                        node.current_file = Some(path.clone());
+                    }
+                    if let Some(url) = &activity.target_url {
+                        node.current_url = Some(url.clone());
+                    }
                     node.action_count = node.action_count.saturating_add(1);
-                    node.updated_at_ms = event.timestamp_ms;
+                    node.updated_at_ms = node.updated_at_ms.max(event.timestamp_ms);
                 }
             }
             EventKind::TokenUsageUpdated { usage } => {
                 if let Some(node) = self.agents.get_mut(&event.agent_id) {
                     node.token_usage = *usage;
-                    node.updated_at_ms = event.timestamp_ms;
+                    node.updated_at_ms = node.updated_at_ms.max(event.timestamp_ms);
                 }
             }
             EventKind::AlertRaised { .. } | EventKind::LogLine { .. } => {}
@@ -173,6 +208,94 @@ impl Registry {
             let _ = ring.pop_front();
         }
         ring.push_back(event.clone());
+    }
+}
+
+fn is_generic_antigravity_name(name: &str) -> bool {
+    name.starts_with("Antigravity ")
+}
+
+fn merge_agent_node(existing: &mut AgentNode, incoming: &AgentNode) {
+    if existing.parent_id.is_none() && incoming.parent_id.is_some() {
+        existing.parent_id = incoming.parent_id.clone();
+    }
+    if existing.role == AgentRole::Coordinator && incoming.role != AgentRole::Coordinator {
+        existing.role = incoming.role;
+    }
+    if (is_generic_antigravity_name(&existing.name) || existing.name.trim().is_empty())
+        && !is_generic_antigravity_name(&incoming.name)
+        && !incoming.name.trim().is_empty()
+    {
+        existing.name = incoming.name.clone();
+    }
+
+    existing.provider = incoming.provider.clone();
+    existing.status = incoming.status;
+    if incoming.current_task.is_some() {
+        existing.current_task = incoming.current_task.clone();
+    }
+    if incoming.current_file.is_some() {
+        existing.current_file = incoming.current_file.clone();
+    }
+    if incoming.current_url.is_some() {
+        existing.current_url = incoming.current_url.clone();
+    }
+    match incoming.status {
+        AgentStatus::BlockedAuth | AgentStatus::OpenQuestion | AgentStatus::Error => {
+            if incoming.blocked_reason.is_some() {
+                existing.blocked_reason = incoming.blocked_reason.clone();
+            }
+        }
+        AgentStatus::Active | AgentStatus::Idle | AgentStatus::Completed | AgentStatus::Stopped => {
+            existing.blocked_reason = None;
+        }
+    }
+    if !incoming.steps.is_empty() {
+        existing.steps = incoming.steps.clone();
+    }
+    existing.action_count = existing.action_count.max(incoming.action_count);
+    if incoming.current_tool.is_some() {
+        existing.current_tool = incoming.current_tool.clone();
+    }
+    if incoming.token_usage.total_tokens >= existing.token_usage.total_tokens {
+        existing.token_usage = incoming.token_usage;
+    } else {
+        existing.token_usage.input_tokens = existing
+            .token_usage
+            .input_tokens
+            .max(incoming.token_usage.input_tokens);
+        existing.token_usage.output_tokens = existing
+            .token_usage
+            .output_tokens
+            .max(incoming.token_usage.output_tokens);
+        existing.token_usage.cached_tokens = existing
+            .token_usage
+            .cached_tokens
+            .max(incoming.token_usage.cached_tokens);
+    }
+    if incoming.process.is_some() {
+        existing.process = incoming.process.clone();
+    }
+    if existing.started_at_ms > 0 && incoming.started_at_ms > 0 {
+        existing.started_at_ms = existing.started_at_ms.min(incoming.started_at_ms);
+    } else if incoming.started_at_ms > 0 {
+        existing.started_at_ms = incoming.started_at_ms;
+    }
+    existing.updated_at_ms = existing.updated_at_ms.max(incoming.updated_at_ms);
+    match incoming.status {
+        AgentStatus::Completed | AgentStatus::Stopped => {
+            existing.completed_at_ms = incoming
+                .completed_at_ms
+                .or(existing.completed_at_ms)
+                .or(Some(incoming.updated_at_ms));
+        }
+        AgentStatus::Active => {
+            existing.completed_at_ms = None;
+        }
+        AgentStatus::Idle
+        | AgentStatus::BlockedAuth
+        | AgentStatus::OpenQuestion
+        | AgentStatus::Error => {}
     }
 }
 
@@ -198,6 +321,21 @@ enum DbCommand {
         alert_id: String,
         ack_at_ms: i64,
         reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
+    ResolveAlertsByRule {
+        agent_id: String,
+        rule_id: String,
+        resolved_at_ms: i64,
+        reply: oneshot::Sender<Result<usize, StoreError>>,
+    },
+    PruneNonMatchingProcessSessions {
+        allowed_names_lower: Vec<String>,
+        now_ms: i64,
+        reply: oneshot::Sender<Result<Vec<String>, StoreError>>,
+    },
+    GetSessionsByIds {
+        ids: Vec<String>,
+        reply: oneshot::Sender<Result<Vec<AgentNode>, StoreError>>,
     },
     UpsertCanvasNode {
         state: CanvasNodeState,
@@ -358,6 +496,74 @@ impl StateStore {
                 ack_at_ms,
                 reply,
             })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        rx.await.map_err(|_| StoreError::ActorClosed)?
+    }
+
+    /// Marks all open alerts matching `(agent_id, rule_id)` as resolved/acknowledged; returns the
+    /// number of updated rows.
+    pub async fn resolve_alerts_by_rule(
+        &self,
+        agent_id: &str,
+        rule_id: &str,
+        resolved_at_ms: i64,
+    ) -> Result<usize, StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ResolveAlertsByRule {
+                agent_id: agent_id.to_owned(),
+                rule_id: rule_id.to_owned(),
+                resolved_at_ms,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        rx.await.map_err(|_| StoreError::ActorClosed)?
+    }
+
+    /// Removes persisted `process_monitor` sessions whose executable name is not in
+    /// `allowed_process_names`, resolves their open alerts, and evicts them from the live
+    /// registry. Never touches `audit_log`.
+    pub async fn prune_non_matching_process_sessions(
+        &self,
+        allowed_process_names: &[String],
+        now_ms: i64,
+    ) -> Result<usize, StoreError> {
+        let allowed_names_lower = allowed_process_names
+            .iter()
+            .map(|name| name.to_ascii_lowercase())
+            .collect();
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::PruneNonMatchingProcessSessions {
+                allowed_names_lower,
+                now_ms,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        let deleted_ids = rx.await.map_err(|_| StoreError::ActorClosed)??;
+        let removed_count = deleted_ids.len();
+        if !deleted_ids.is_empty() {
+            self.with_registry_write(|reg| {
+                for id in &deleted_ids {
+                    let _ = reg.agents.remove(id);
+                }
+            })?;
+        }
+        Ok(removed_count)
+    }
+
+    /// Fetches persisted agent session snapshots by ID (capped at 500 IDs).
+    pub async fn get_sessions_by_ids(&self, ids: &[String]) -> Result<Vec<AgentNode>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let capped = ids.iter().take(500).cloned().collect();
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::GetSessionsByIds { ids: capped, reply })
             .await
             .map_err(|_| StoreError::ActorClosed)?;
         rx.await.map_err(|_| StoreError::ActorClosed)?
@@ -848,6 +1054,36 @@ fn execute_single_command(conn: &Connection, cmd: DbCommand) {
                 .map_err(|err| StoreError::Database(err.to_string()));
             let _ = reply.send(res);
         }
+        DbCommand::ResolveAlertsByRule {
+            agent_id,
+            rule_id,
+            resolved_at_ms,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE alerts
+                     SET acknowledged = 1, acknowledged_at_ms = ?1
+                     WHERE agent_id = ?2 AND rule_id = ?3 AND acknowledged = 0",
+                    params![resolved_at_ms, agent_id, rule_id],
+                )
+                .map_err(|err| StoreError::Database(err.to_string()));
+            let _ = reply.send(res);
+        }
+        DbCommand::PruneNonMatchingProcessSessions {
+            allowed_names_lower,
+            now_ms,
+            reply,
+        } => {
+            let _ = reply.send(prune_non_matching_process_sessions_sql(
+                conn,
+                &allowed_names_lower,
+                now_ms,
+            ));
+        }
+        DbCommand::GetSessionsByIds { ids, reply } => {
+            let _ = reply.send(query_sessions_by_ids(conn, &ids));
+        }
         DbCommand::UpsertCanvasNode { state, reply } => {
             let res = conn
                 .execute(
@@ -1127,6 +1363,85 @@ fn query_audit_log(conn: &Connection, limit: usize) -> Result<Vec<AuditEntry>, S
         .map_err(|err| StoreError::Database(err.to_string()))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|err| StoreError::Database(err.to_string()))
+}
+
+fn prune_non_matching_process_sessions_sql(
+    conn: &Connection,
+    allowed_names_lower: &[String],
+    now_ms: i64,
+) -> Result<Vec<String>, StoreError> {
+    let allowed_set: HashSet<&str> = allowed_names_lower.iter().map(String::as_str).collect();
+    let proc_provider = serde_json::to_string(&ProviderKind::ProcessMonitor)
+        .map_err(|err| StoreError::Serialization(err.to_string()))?;
+
+    let to_delete: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT id, name FROM agent_sessions WHERE provider = ?1")
+            .map_err(|err| StoreError::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![proc_provider], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|err| StoreError::Database(err.to_string()))?;
+
+        let mut list = Vec::new();
+        for item in rows {
+            let (id, name) = item.map_err(|err| StoreError::Database(err.to_string()))?;
+            if !allowed_set.contains(name.to_ascii_lowercase().as_str()) {
+                list.push(id);
+            }
+        }
+        list
+    };
+
+    if to_delete.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    for id in &to_delete {
+        let step_res = conn
+            .execute("DELETE FROM agent_sessions WHERE id = ?1", params![id])
+            .and_then(|_| {
+                conn.execute(
+                    "UPDATE alerts SET acknowledged = 1, acknowledged_at_ms = ?1
+                     WHERE agent_id = ?2 AND acknowledged = 0",
+                    params![now_ms, id],
+                )
+            });
+        if let Err(err) = step_res {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(StoreError::Database(err.to_string()));
+        }
+    }
+    conn.execute_batch("COMMIT;")
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    Ok(to_delete)
+}
+
+fn query_sessions_by_ids(conn: &Connection, ids: &[String]) -> Result<Vec<AgentNode>, StoreError> {
+    let mut stmt = conn
+        .prepare("SELECT snapshot_json FROM agent_sessions WHERE id = ?1")
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    let mut out = Vec::new();
+    for id in ids.iter().take(500) {
+        let mut rows = stmt
+            .query(params![id])
+            .map_err(|err| StoreError::Database(err.to_string()))?;
+        if let Some(row) = rows
+            .next()
+            .map_err(|err| StoreError::Database(err.to_string()))?
+        {
+            let raw: String = row
+                .get(0)
+                .map_err(|err| StoreError::Database(err.to_string()))?;
+            let node: AgentNode = serde_json::from_str(&raw)
+                .map_err(|err| StoreError::Serialization(err.to_string()))?;
+            out.push(node);
+        }
+    }
+    Ok(out)
 }
 
 fn prune_events_sql(conn: &Connection, keep_latest: usize) -> Result<usize, StoreError> {
@@ -1585,6 +1900,309 @@ mod tests {
 
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?;
         assert_eq!(count, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn agent_upserted_merges_without_clobbering_parent_role_or_task() -> TestResult {
+        let cancel = CancellationToken::new();
+        let store = StateStore::open(StoreConfig::new(PathBuf::from(":memory:")), cancel)?;
+
+        let child = AgentNode {
+            id: "ag:child-1".to_owned(),
+            parent_id: Some("ag:parent-1".to_owned()),
+            name: "Plan Auditor".to_owned(),
+            role: AgentRole::Verifier,
+            provider: ProviderKind::AntigravityTranscript,
+            status: AgentStatus::Active,
+            current_task: Some("Audit plan".to_owned()),
+            current_file: Some("AGENTS.md".to_owned()),
+            current_url: None,
+            blocked_reason: None,
+            steps: vec![crate::model::StepItem {
+                title: "Read rules".to_owned(),
+                status: crate::model::StepStatus::Done,
+            }],
+            action_count: 5,
+            current_tool: None,
+            token_usage: TokenUsage {
+                input_tokens: 100,
+                output_tokens: 50,
+                cached_tokens: 10,
+                total_tokens: 150,
+            },
+            process: None,
+            started_at_ms: 1_000,
+            updated_at_ms: 2_000,
+            completed_at_ms: None,
+        };
+        let _ = store
+            .record_event(NormalizedEvent {
+                seq: 0,
+                timestamp_ms: 2_000,
+                provider: ProviderKind::AntigravityTranscript,
+                agent_id: child.id.clone(),
+                kind: EventKind::AgentUpserted {
+                    node: Box::new(child),
+                },
+            })
+            .await?;
+
+        let generic_upsert = AgentNode {
+            id: "ag:child-1".to_owned(),
+            parent_id: None,
+            name: "Antigravity child-1".to_owned(),
+            role: AgentRole::Coordinator,
+            provider: ProviderKind::AntigravityTranscript,
+            status: AgentStatus::Completed,
+            current_task: None,
+            current_file: None,
+            current_url: None,
+            blocked_reason: None,
+            steps: Vec::new(),
+            action_count: 2,
+            current_tool: None,
+            token_usage: TokenUsage::default(),
+            process: None,
+            started_at_ms: 1_500,
+            updated_at_ms: 3_000,
+            completed_at_ms: None,
+        };
+        let _ = store
+            .record_event(NormalizedEvent {
+                seq: 0,
+                timestamp_ms: 3_000,
+                provider: ProviderKind::AntigravityTranscript,
+                agent_id: generic_upsert.id.clone(),
+                kind: EventKind::AgentUpserted {
+                    node: Box::new(generic_upsert),
+                },
+            })
+            .await?;
+
+        let live = store.list_live_agents()?;
+        let merged = live
+            .iter()
+            .find(|a| a.id == "ag:child-1")
+            .ok_or("missing child")?;
+        assert_eq!(merged.parent_id.as_deref(), Some("ag:parent-1"));
+        assert_eq!(merged.role, AgentRole::Verifier);
+        assert_eq!(merged.name, "Plan Auditor");
+        assert_eq!(merged.current_task.as_deref(), Some("Audit plan"));
+        assert_eq!(merged.current_file.as_deref(), Some("AGENTS.md"));
+        assert_eq!(merged.steps.len(), 1);
+        assert_eq!(merged.action_count, 5);
+        assert_eq!(merged.token_usage.total_tokens, 150);
+        assert_eq!(merged.started_at_ms, 1_000);
+        assert_eq!(merged.status, AgentStatus::Completed);
+        assert_eq!(merged.completed_at_ms, Some(3_000));
+
+        let _ = store.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn tool_started_updates_file_url_and_status_clears_blocked_reason() -> TestResult {
+        let cancel = CancellationToken::new();
+        let store = StateStore::open(StoreConfig::new(PathBuf::from(":memory:")), cancel)?;
+
+        let mut node = sample_agent("w-file", 1_000, "test");
+        node.status = AgentStatus::BlockedAuth;
+        store.upsert_agent(node).await?;
+        let _ = store
+            .record_event(NormalizedEvent {
+                seq: 0,
+                timestamp_ms: 1_100,
+                provider: ProviderKind::AntigravityTranscript,
+                agent_id: "w-file".to_owned(),
+                kind: EventKind::StatusChanged {
+                    status: AgentStatus::BlockedAuth,
+                    reason: Some("auth needed".to_owned()),
+                },
+            })
+            .await?;
+        let _ = store
+            .record_event(NormalizedEvent {
+                seq: 0,
+                timestamp_ms: 1_200,
+                provider: ProviderKind::AntigravityTranscript,
+                agent_id: "w-file".to_owned(),
+                kind: EventKind::ToolStarted {
+                    activity: crate::model::ToolActivity {
+                        tool_name: "read_file".to_owned(),
+                        summary: "read_file Cargo.toml".to_owned(),
+                        target_path: Some("Cargo.toml".to_owned()),
+                        target_url: Some("https://docs.rs/".to_owned()),
+                        started_at_ms: 1_200,
+                    },
+                },
+            })
+            .await?;
+        let _ = store
+            .record_event(NormalizedEvent {
+                seq: 0,
+                timestamp_ms: 1_300,
+                provider: ProviderKind::AntigravityTranscript,
+                agent_id: "w-file".to_owned(),
+                kind: EventKind::StatusChanged {
+                    status: AgentStatus::Active,
+                    reason: None,
+                },
+            })
+            .await?;
+
+        let live = store.list_live_agents()?;
+        let updated = live
+            .iter()
+            .find(|a| a.id == "w-file")
+            .ok_or("missing agent")?;
+        assert_eq!(updated.current_file.as_deref(), Some("Cargo.toml"));
+        assert_eq!(updated.current_url.as_deref(), Some("https://docs.rs/"));
+        assert_eq!(updated.status, AgentStatus::Active);
+        assert_eq!(updated.blocked_reason, None);
+        assert_eq!(updated.completed_at_ms, None);
+
+        let _ = store.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resolve_alerts_by_rule_marks_matching_unacked_alerts_resolved() -> TestResult {
+        let cancel = CancellationToken::new();
+        let store = StateStore::open(StoreConfig::new(PathBuf::from(":memory:")), cancel)?;
+
+        store
+            .raise_alert(Alert {
+                id: "a-timeout".to_owned(),
+                agent_id: Some("ag:1".to_owned()),
+                rule_id: "step_timeout".to_owned(),
+                severity: AlertSeverity::Warning,
+                title: "Timeout".to_owned(),
+                detail: "stale".to_owned(),
+                created_at_ms: 1_000,
+                acknowledged: false,
+                acknowledged_at_ms: None,
+            })
+            .await?;
+        store
+            .raise_alert(Alert {
+                id: "a-other".to_owned(),
+                agent_id: Some("ag:1".to_owned()),
+                rule_id: "auth_blocked".to_owned(),
+                severity: AlertSeverity::Critical,
+                title: "Auth".to_owned(),
+                detail: "login".to_owned(),
+                created_at_ms: 1_000,
+                acknowledged: false,
+                acknowledged_at_ms: None,
+            })
+            .await?;
+
+        let changed = store
+            .resolve_alerts_by_rule("ag:1", "step_timeout", 2_000)
+            .await?;
+        assert_eq!(changed, 1);
+
+        let unacked = store.list_alerts(true, 10).await?;
+        assert_eq!(unacked.len(), 1);
+        assert_eq!(unacked[0].id, "a-other");
+
+        let _ = store.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prune_non_matching_process_sessions_removes_only_non_agent_processes_and_resolves_alerts()
+    -> TestResult {
+        let cancel = CancellationToken::new();
+        let store = StateStore::open(StoreConfig::new(PathBuf::from(":memory:")), cancel)?;
+
+        let mut keep_agy = sample_agent("proc:100:1", 1_000, "PID 100");
+        keep_agy.name = "agy.exe".to_owned();
+        keep_agy.provider = ProviderKind::ProcessMonitor;
+        store.upsert_agent(keep_agy).await?;
+
+        let mut drop_conhost = sample_agent("proc:200:1", 1_000, "PID 200");
+        drop_conhost.name = "conhost.exe".to_owned();
+        drop_conhost.provider = ProviderKind::ProcessMonitor;
+        store.upsert_agent(drop_conhost).await?;
+
+        let mut drop_ps = sample_agent("proc:300:1", 1_000, "PID 300");
+        drop_ps.name = "POWERSHELL.EXE".to_owned();
+        drop_ps.provider = ProviderKind::ProcessMonitor;
+        store.upsert_agent(drop_ps).await?;
+
+        let mut keep_transcript = sample_agent("ag:conv-1", 1_000, "Real conversation");
+        keep_transcript.name = "conhost.exe".to_owned();
+        keep_transcript.provider = ProviderKind::AntigravityTranscript;
+        store.upsert_agent(keep_transcript).await?;
+
+        store
+            .raise_alert(Alert {
+                id: "orphan-alert".to_owned(),
+                agent_id: Some("proc:200:1".to_owned()),
+                rule_id: "step_timeout".to_owned(),
+                severity: AlertSeverity::Warning,
+                title: "Stale".to_owned(),
+                detail: "old".to_owned(),
+                created_at_ms: 1_000,
+                acknowledged: false,
+                acknowledged_at_ms: None,
+            })
+            .await?;
+        let _ = store
+            .append_audit(1_000, "system", "init", "daemon", "start", "ok")
+            .await?;
+
+        let removed = store
+            .prune_non_matching_process_sessions(&["agy.exe".to_owned()], 2_000)
+            .await?;
+        assert_eq!(removed, 2);
+
+        let history = store.list_history(None, 20).await?;
+        let ids: HashSet<&str> = history.iter().map(|n| n.id.as_str()).collect();
+        assert!(ids.contains("proc:100:1"));
+        assert!(ids.contains("ag:conv-1"));
+        assert!(!ids.contains("proc:200:1"));
+        assert!(!ids.contains("proc:300:1"));
+
+        let live_ids: HashSet<String> = store
+            .list_live_agents()?
+            .into_iter()
+            .map(|n| n.id)
+            .collect();
+        assert!(live_ids.contains("proc:100:1"));
+        assert!(live_ids.contains("ag:conv-1"));
+        assert!(!live_ids.contains("proc:200:1"));
+        assert!(!live_ids.contains("proc:300:1"));
+
+        assert!(store.list_alerts(true, 10).await?.is_empty());
+        assert_eq!(store.list_audit_log(10).await?.len(), 1);
+
+        let _ = store.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn get_sessions_by_ids_restores_persisted_sessions() -> TestResult {
+        let cancel = CancellationToken::new();
+        let store = StateStore::open(StoreConfig::new(PathBuf::from(":memory:")), cancel)?;
+
+        store
+            .upsert_agent(sample_agent("hist-1", 1_000, "Archived task 1"))
+            .await?;
+        store
+            .upsert_agent(sample_agent("hist-2", 2_000, "Archived task 2"))
+            .await?;
+
+        let fetched = store
+            .get_sessions_by_ids(&["hist-1".to_owned(), "missing".to_owned()])
+            .await?;
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].id, "hist-1");
+        assert_eq!(fetched[0].current_task.as_deref(), Some("Archived task 1"));
+
+        let _ = store.shutdown().await?;
         Ok(())
     }
 }

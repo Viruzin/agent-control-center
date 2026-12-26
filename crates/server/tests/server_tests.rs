@@ -294,6 +294,15 @@ async fn web_enforces_host_origin_nonce_cookie_and_ws_security() -> TestResult {
     .await?;
     assert_eq!(status, 200);
     assert!(body.contains("Sesion local requerida"));
+
+    let (fav_status, _, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await?;
+    assert_eq!(fav_status, 204);
     let lower_head = head.to_ascii_lowercase();
     assert!(lower_head.contains("x-content-type-options: nosniff"));
     assert!(lower_head.contains("x-frame-options: deny"));
@@ -890,5 +899,155 @@ async fn mcp_exposes_app_resource_entrypoints_and_app_only_visibility() -> TestR
     drop(write_half);
     drop(reader);
     let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ingest_event_persists_history_and_resolves_stale_step_timeout_alerts() -> TestResult {
+    let harness = build_harness(0)?;
+    let now_ms = harness.clock.now_ms();
+
+    for (id, rule_id) in [
+        ("stale-timeout-1", "step_timeout"),
+        ("stale-auth-1", "auth_blocked"),
+        ("stale-errors-1", "consecutive_errors"),
+    ] {
+        harness
+            .store
+            .raise_alert(Alert {
+                id: id.to_owned(),
+                agent_id: Some("ag:hist-1".to_owned()),
+                rule_id: rule_id.to_owned(),
+                severity: AlertSeverity::Warning,
+                title: "Stale alert".to_owned(),
+                detail: "old run".to_owned(),
+                created_at_ms: now_ms - 5_000_000,
+                acknowledged: false,
+                acknowledged_at_ms: None,
+            })
+            .await?;
+    }
+
+    let mut node = sample_agent(None);
+    node.id = "ag:hist-1".to_owned();
+    node.status = AgentStatus::Completed;
+    node.updated_at_ms = now_ms - 3_600_000;
+    node.completed_at_ms = Some(now_ms - 3_600_000);
+
+    harness
+        .service
+        .ingest_event(NormalizedEvent {
+            seq: 0,
+            timestamp_ms: node.updated_at_ms,
+            provider: ProviderKind::AntigravityTranscript,
+            agent_id: node.id.clone(),
+            kind: EventKind::AgentUpserted {
+                node: Box::new(node),
+            },
+        })
+        .await;
+
+    let history = harness.service.get_history(None, 20).await?;
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, "ag:hist-1");
+    assert_eq!(history[0].status, AgentStatus::Completed);
+
+    let open_alerts = harness.service.get_alerts(true, 20).await?;
+    assert!(
+        open_alerts.is_empty(),
+        "stale transient alerts must be auto-resolved when agent completes"
+    );
+
+    harness.cancel.cancel();
+    if let Ok(owned) = Arc::try_unwrap(harness.store) {
+        let _ = owned.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn app_poll_state_excludes_unpinned_completed_sessions_and_restores_pinned() -> TestResult {
+    let harness = build_harness(0)?;
+    let now_ms = harness.clock.now_ms();
+
+    let mut active = sample_agent(None);
+    active.id = "ag:active-1".to_owned();
+    active.status = AgentStatus::Active;
+    active.updated_at_ms = now_ms;
+
+    let mut done_unpinned = sample_agent(None);
+    done_unpinned.id = "ag:done-unpinned".to_owned();
+    done_unpinned.status = AgentStatus::Completed;
+    done_unpinned.updated_at_ms = now_ms - 10_000;
+    done_unpinned.completed_at_ms = Some(now_ms - 10_000);
+
+    let mut done_pinned = sample_agent(None);
+    done_pinned.id = "ag:done-pinned".to_owned();
+    done_pinned.status = AgentStatus::Completed;
+    done_pinned.updated_at_ms = now_ms - 20_000;
+    done_pinned.completed_at_ms = Some(now_ms - 20_000);
+
+    let mut done_alerted = sample_agent(None);
+    done_alerted.id = "ag:done-alerted".to_owned();
+    done_alerted.status = AgentStatus::Completed;
+    done_alerted.updated_at_ms = now_ms - 30_000;
+    done_alerted.completed_at_ms = Some(now_ms - 30_000);
+
+    for node in [active, done_unpinned, done_pinned, done_alerted] {
+        harness.store.upsert_agent(node).await?;
+    }
+
+    harness
+        .store
+        .upsert_canvas_node(acc_core::model::CanvasNodeState {
+            agent_id: "ag:done-pinned".to_owned(),
+            x: 100.0,
+            y: 120.0,
+            pinned: true,
+            hidden: false,
+            updated_at_ms: now_ms,
+        })
+        .await?;
+
+    harness
+        .store
+        .raise_alert(Alert {
+            id: "open-alert-1".to_owned(),
+            agent_id: Some("ag:done-alerted".to_owned()),
+            rule_id: "auth_blocked".to_owned(),
+            severity: AlertSeverity::Critical,
+            title: "Open alert".to_owned(),
+            detail: "Needs attention".to_owned(),
+            created_at_ms: now_ms,
+            acknowledged: false,
+            acknowledged_at_ms: None,
+        })
+        .await?;
+
+    let snap = harness.service.app_poll_state(0, 100).await?;
+    let returned_ids: std::collections::HashSet<&str> = snap["agents"]
+        .as_array()
+        .ok_or("missing agents array")?
+        .iter()
+        .filter_map(|a| a["id"].as_str())
+        .collect();
+    assert!(returned_ids.contains("ag:active-1"));
+    assert!(returned_ids.contains("ag:done-pinned"));
+    assert!(returned_ids.contains("ag:done-alerted"));
+    assert!(!returned_ids.contains("ag:done-unpinned"));
+
+    // All 4 remain accessible in Historial.
+    let history = harness.service.get_history(None, 20).await?;
+    assert_eq!(history.len(), 4);
+
+    // Also verify live list_agents excludes terminal sessions.
+    let live_only = harness.service.list_agents()?;
+    assert_eq!(live_only.len(), 1);
+    assert_eq!(live_only[0].id, "ag:active-1");
+
+    harness.cancel.cancel();
+    if let Ok(owned) = Arc::try_unwrap(harness.store) {
+        let _ = owned.shutdown().await?;
+    }
     Ok(())
 }

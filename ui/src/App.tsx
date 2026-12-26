@@ -236,6 +236,11 @@ export function App() {
 
   function handleAddToCanvas(agent: AgentNode): void {
     const existing = state.canvasNodes[agent.id];
+    setState((prev) =>
+      prev.agents.some((a) => a.id === agent.id)
+        ? prev
+        : { ...prev, agents: [...prev.agents, agent] },
+    );
     void handleUpdateLayout([
       {
         agent_id: agent.id,
@@ -340,6 +345,7 @@ export function App() {
               onRequestStop={(agent) => setStopTarget(agent)}
               onUpdateLayout={(nodes) => void handleUpdateLayout(nodes)}
               onOpenExternal={(url) => void transportRef.current?.openExternalUrl(url)}
+              onOpenHistory={() => setActiveTab("history")}
             />
           )}
 

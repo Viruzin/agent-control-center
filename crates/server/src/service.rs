@@ -3,16 +3,20 @@
 //! Core daemon orchestration: CSPRNG nonce/cookie auth (`subtle` + `zeroize`), anti-TOCTOU
 //! control execution, append-only auditing, adapter supervision, and IPC dispatch.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acc_adapters::AgentSourceAdapter;
 use acc_adapters::antigravity_transcript::{AntigravityTranscriptAdapter, TranscriptAdapterConfig};
-use acc_adapters::headless_ndjson::{HeadlessAdapterConfig, HeadlessNdjsonAdapter};
+use acc_adapters::headless_ndjson::{HeadlessAdapterConfig, HeadlessNdjsonAdapter, poll_agy_usage};
 use acc_adapters::process_monitor::{
     ProcessMonitorAdapter, ProcessMonitorConfig, SysinfoProcessSource,
 };
-use acc_core::model::{AgentNode, Alert, CanvasNodeState, NormalizedEvent, ProcessIdentity};
+use acc_core::model::{
+    AgentNode, AgentStatus, Alert, CanvasNodeState, EventKind, NormalizedEvent, ProcessIdentity,
+    ProviderKind,
+};
 use acc_core::policy::{
     AllowedTask, AllowlistConfig, Clock, ControlAction, PolicyEngine, ProcessInspector,
     SystemClock, verify_process_identity,
@@ -43,6 +47,8 @@ const MAX_PENDING_NONCES: usize = 64;
 const ADAPTER_EVENT_CHANNEL_CAPACITY: usize = 256;
 /// Interval for periodic deterministic verifier evaluation ticks.
 const VERIFIER_TICK_INTERVAL: Duration = Duration::from_secs(5);
+/// Interval for polling global quota via `agy usage --json`.
+const QUOTA_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 struct PendingNonce {
     bytes: Zeroizing<[u8; TOKEN_BYTES]>,
@@ -405,16 +411,24 @@ impl DaemonService {
         }
     }
 
-    /// Returns a snapshot of live agents.
+    /// Returns a snapshot of active/non-terminal live agents.
     pub fn list_agents(&self) -> Result<Vec<AgentNode>, ServerError> {
-        self.store
+        let all = self
+            .store
             .list_live_agents()
-            .map_err(|err| ServerError::Store(err.to_string()))
+            .map_err(|err| ServerError::Store(err.to_string()))?;
+        Ok(all
+            .into_iter()
+            .filter(|a| !matches!(a.status, AgentStatus::Completed | AgentStatus::Stopped))
+            .collect())
     }
 
     /// Returns full detail and recent scrubbed events for `agent_id`.
     pub fn get_agent_detail(&self, agent_id: &str) -> Result<Value, ServerError> {
-        let agents = self.list_agents()?;
+        let agents = self
+            .store
+            .list_live_agents()
+            .map_err(|err| ServerError::Store(err.to_string()))?;
         let node = agents
             .into_iter()
             .find(|a| a.id == agent_id)
@@ -584,7 +598,10 @@ impl DaemonService {
     ) -> Result<Value, ServerError> {
         let now_ms = self.now_ms();
         let clean_reason = self.scrubber.scrub_text(reason);
-        let agents = self.list_agents()?;
+        let agents = self
+            .store
+            .list_live_agents()
+            .map_err(|err| ServerError::Store(err.to_string()))?;
         let node = agents
             .into_iter()
             .find(|a| a.id == agent_id)
@@ -723,13 +740,48 @@ impl DaemonService {
             .await
             .map_err(|err| ServerError::Store(err.to_string()))?;
         let last_seq = events.last().map_or(since_seq, |ev| ev.seq);
-        let agents = self.list_agents()?;
+        let all_agents = self
+            .store
+            .list_live_agents()
+            .map_err(|err| ServerError::Store(err.to_string()))?;
         let alerts = self.get_alerts(false, 100).await?;
         let canvas_nodes = self
             .store
             .list_canvas_nodes()
             .await
             .map_err(|err| ServerError::Store(err.to_string()))?;
+
+        let pinned_ids: HashSet<String> = canvas_nodes
+            .iter()
+            .filter(|n| n.pinned && !n.hidden)
+            .map(|n| n.agent_id.clone())
+            .collect();
+        let unacked_agent_ids: HashSet<String> = alerts
+            .iter()
+            .filter(|a| !a.acknowledged)
+            .filter_map(|a| a.agent_id.clone())
+            .collect();
+
+        let mut dashboard_agents: Vec<AgentNode> = all_agents
+            .into_iter()
+            .filter(|a| {
+                !matches!(a.status, AgentStatus::Completed | AgentStatus::Stopped)
+                    || pinned_ids.contains(&a.id)
+                    || unacked_agent_ids.contains(&a.id)
+            })
+            .collect();
+        let present_ids: HashSet<String> = dashboard_agents.iter().map(|a| a.id.clone()).collect();
+        let missing_pinned: Vec<String> = pinned_ids
+            .iter()
+            .filter(|id| !present_ids.contains(*id))
+            .cloned()
+            .collect();
+        if !missing_pinned.is_empty()
+            && let Ok(restored) = self.store.get_sessions_by_ids(&missing_pinned).await
+        {
+            dashboard_agents.extend(restored);
+        }
+
         let quotas = self
             .store
             .current_quotas()
@@ -739,7 +791,7 @@ impl DaemonService {
         Ok(json!({
             "events": events,
             "last_seq": last_seq,
-            "agents": agents,
+            "agents": dashboard_agents,
             "alerts": alerts,
             "canvas_nodes": canvas_nodes,
             "quotas": quotas,
@@ -831,8 +883,10 @@ impl DaemonService {
         let mut adapter_tasks = tokio::task::JoinSet::new();
 
         if !self.allowlist.watched_sources.headless_ndjson.is_empty() {
-            let cfg =
+            let mut cfg =
                 HeadlessAdapterConfig::new(self.allowlist.watched_sources.headless_ndjson.clone());
+            // Keep `agy_exe_path` unset here because the daemon runs a single shared quota poller.
+            cfg.agy_exe_path = None;
             match HeadlessNdjsonAdapter::new(cfg) {
                 Ok(adapter) => {
                     let tx = event_tx.clone();
@@ -845,6 +899,40 @@ impl DaemonService {
                 }
                 Err(err) => warn!(error = %err, "failed to initialize HeadlessNdjsonAdapter"),
             }
+        }
+
+        if let Some(agy_exe) = crate::config::resolve_agy_exe_path() {
+            let tx = event_tx.clone();
+            let ct = cancel.clone();
+            adapter_tasks.spawn(async move {
+                let mut tick = tokio::time::interval(QUOTA_POLL_INTERVAL);
+                loop {
+                    tokio::select! {
+                        () = ct.cancelled() => break,
+                        _ = tick.tick() => {
+                            let now_ms = SystemClock.now_ms();
+                            match poll_agy_usage(&agy_exe, now_ms).await {
+                                Ok(buckets) if !buckets.is_empty() => {
+                                    let event = NormalizedEvent {
+                                        seq: 0,
+                                        timestamp_ms: now_ms,
+                                        provider: ProviderKind::HeadlessNdjson,
+                                        agent_id: "global:quota".to_owned(),
+                                        kind: EventKind::QuotaUpdated { buckets },
+                                    };
+                                    if tx.send(event).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                Ok(_) => {}
+                                Err(err) => {
+                                    debug!(error = %err, "global quota poll unavailable");
+                                }
+                            }
+                        }
+                    }
+                }
+            });
         }
 
         let transcript_cfg =
@@ -883,6 +971,23 @@ impl DaemonService {
 
         let svc = Arc::clone(self);
         tokio::spawn(async move {
+            match svc
+                .store
+                .prune_non_matching_process_sessions(
+                    &svc.allowlist.watched_sources.process_names,
+                    svc.now_ms(),
+                )
+                .await
+            {
+                Ok(removed) if removed > 0 => {
+                    info!(removed, "pruned legacy non-agent process sessions");
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    warn!(error = %err, "failed to prune legacy non-agent process sessions");
+                }
+            }
+
             let mut ticker = tokio::time::interval(VERIFIER_TICK_INTERVAL);
             loop {
                 tokio::select! {
@@ -917,8 +1022,24 @@ impl DaemonService {
         })
     }
 
-    async fn ingest_event(&self, event: NormalizedEvent) {
+    /// Ingests a normalized event into SQLite WAL, persists updated agent session snapshots for
+    /// `Historial`, runs deterministic verification, and resolves stale alerts on terminal/idle
+    /// states.
+    pub async fn ingest_event(&self, event: NormalizedEvent) {
         let now_ms = self.now_ms();
+        let kind_mutates_agent = matches!(
+            event.kind,
+            EventKind::AgentUpserted { .. }
+                | EventKind::StatusChanged { .. }
+                | EventKind::StepsUpdated { .. }
+                | EventKind::ToolStarted { .. }
+                | EventKind::TokenUsageUpdated { .. }
+        );
+        let kind_updates_lifecycle = matches!(
+            event.kind,
+            EventKind::AgentUpserted { .. } | EventKind::StatusChanged { .. }
+        );
+
         let persisted = match self.store.record_event(event).await {
             Ok(ev) => ev,
             Err(err) => {
@@ -930,15 +1051,43 @@ impl DaemonService {
         let Ok(agents) = self.store.list_live_agents() else {
             return;
         };
-        let Some(node) = agents.iter().find(|a| a.id == persisted.agent_id) else {
+        let Some(node) = agents.iter().find(|a| a.id == persisted.agent_id).cloned() else {
             return;
         };
 
+        if kind_mutates_agent && let Err(err) = self.store.upsert_agent(node.clone()).await {
+            warn!(agent_id = %node.id, error = %err, "failed to persist agent session snapshot");
+        }
+
+        if kind_updates_lifecycle {
+            if matches!(
+                node.status,
+                AgentStatus::Completed | AgentStatus::Stopped | AgentStatus::Idle
+            ) {
+                for rule_id in ["step_timeout", "auth_blocked", "consecutive_errors"] {
+                    if let Err(err) = self
+                        .store
+                        .resolve_alerts_by_rule(&node.id, rule_id, now_ms)
+                        .await
+                    {
+                        warn!(agent_id = %node.id, rule_id, error = %err, "failed to resolve stale alerts");
+                    }
+                }
+            } else if node.status == AgentStatus::Active
+                && let Err(err) = self
+                    .store
+                    .resolve_alerts_by_rule(&node.id, "auth_blocked", now_ms)
+                    .await
+            {
+                warn!(agent_id = %node.id, error = %err, "failed to resolve recovered auth_blocked alert");
+            }
+        }
+
         let actions = match self.verifier.lock() {
-            Ok(mut guard) => guard.evaluate_event(&persisted, node, now_ms),
+            Ok(mut guard) => guard.evaluate_event(&persisted, &node, now_ms),
             Err(_) => return,
         };
-        self.persist_verifier_actions(actions).await;
+        self.persist_verifier_actions(actions, now_ms).await;
     }
 
     async fn run_verifier_tick(&self) {
@@ -950,15 +1099,31 @@ impl DaemonService {
             Ok(mut guard) => guard.evaluate_tick(&agents, &[], &[], now_ms),
             Err(_) => return,
         };
-        self.persist_verifier_actions(actions).await;
+        self.persist_verifier_actions(actions, now_ms).await;
     }
 
-    async fn persist_verifier_actions(&self, actions: Vec<VerifierAction>) {
+    async fn persist_verifier_actions(&self, actions: Vec<VerifierAction>, now_ms: i64) {
         for action in actions {
-            if let VerifierAction::Raised(alert) = action
-                && let Err(err) = self.store.raise_alert(alert).await
-            {
-                warn!(error = %err, "failed to persist verifier alert");
+            match action {
+                VerifierAction::Raised(alert) => {
+                    if let Err(err) = self.store.raise_alert(alert).await {
+                        warn!(error = %err, "failed to persist verifier alert");
+                    }
+                }
+                VerifierAction::Resolved { agent_id, rule_id } => {
+                    if let Err(err) = self
+                        .store
+                        .resolve_alerts_by_rule(&agent_id, rule_id, now_ms)
+                        .await
+                    {
+                        warn!(
+                            agent_id = %agent_id,
+                            rule_id = %rule_id,
+                            error = %err,
+                            "failed to mark verifier alert resolved"
+                        );
+                    }
+                }
             }
         }
     }

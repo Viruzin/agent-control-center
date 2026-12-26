@@ -179,16 +179,33 @@ export function isBlockedStatus(status: AgentStatus): boolean {
 }
 
 /**
- * 2-hour canvas hygiene rule:
+ * Dashboard sidebar inclusion rule:
+ * Keeps active/live/idle/blocked agents, explicitly pinned (non-hidden) sessions,
+ * and agents carrying unacknowledged alerts. Completed/stopped history lives in `Historial`.
+ */
+export function isDashboardActiveAgent(
+  agent: AgentNode,
+  layout: CanvasNodeState | undefined,
+  unackedAgentIds: ReadonlySet<string>,
+): boolean {
+  return (
+    !isTerminalStatus(agent.status) ||
+    Boolean(layout?.pinned && !layout?.hidden) ||
+    unackedAgentIds.has(agent.id)
+  );
+}
+
+/**
+ * Canvas visibility rule:
  * - Always hidden if user explicitly hid the card (`layout?.hidden === true`).
- * - Always visible if pinned (`layout?.pinned === true`), non-terminal, or has unacked alert.
- * - Completed/stopped agents remain visible for 2 hours after completion/update.
+ * - Always visible if pinned (`layout?.pinned === true`).
+ * - Otherwise visible only when non-terminal or carrying an unacknowledged alert.
  */
 export function isVisibleOnCanvas(
   agent: AgentNode,
   layout: CanvasNodeState | undefined,
   unackedAgentIds: ReadonlySet<string>,
-  nowMs: number,
+  _nowMs: number,
 ): boolean {
   if (layout?.hidden) {
     return false;
@@ -196,11 +213,7 @@ export function isVisibleOnCanvas(
   if (layout?.pinned) {
     return true;
   }
-  if (!isTerminalStatus(agent.status) || unackedAgentIds.has(agent.id)) {
-    return true;
-  }
-  const finishedAt = agent.completed_at_ms ?? agent.updated_at_ms;
-  return nowMs - finishedAt <= TWO_HOURS_MS;
+  return !isTerminalStatus(agent.status) || unackedAgentIds.has(agent.id);
 }
 
 export function computeAutoLayout(agents: AgentNode[]): Record<string, { x: number; y: number }> {
@@ -215,12 +228,13 @@ export function computeAutoLayout(agents: AgentNode[]): Record<string, { x: numb
   }
 
   for (const list of byParent.values()) {
-    list.sort((a, b) => a.started_at_ms - b.started_at_ms || a.id.localeCompare(b.id));
+    list.sort((a, b) => b.updated_at_ms - a.updated_at_ms || a.id.localeCompare(b.id));
   }
 
   const positions: Record<string, { x: number; y: number }> = {};
   const COL_W = 340;
   const ROW_H = 260;
+  const GRID_COLS = 3;
   let nextLeafRow = 0;
 
   function placeSubtree(agent: AgentNode, depth: number, visited: Set<string>): number {
@@ -245,9 +259,28 @@ export function computeAutoLayout(agents: AgentNode[]): Record<string, { x: numb
 
   const visited = new Set<string>();
   const roots = byParent.get(null) ?? [];
-  for (const root of roots) {
+  const treeRoots = roots.filter((root) => (byParent.get(root.id)?.length ?? 0) > 0);
+  const soloRoots = roots.filter((root) => (byParent.get(root.id)?.length ?? 0) === 0);
+
+  for (const root of treeRoots) {
     placeSubtree(root, 0, visited);
   }
+
+  const baseY = 60 + nextLeafRow * ROW_H;
+  soloRoots.forEach((root, idx) => {
+    if (visited.has(root.id)) {
+      return;
+    }
+    visited.add(root.id);
+    const col = idx % GRID_COLS;
+    const row = Math.floor(idx / GRID_COLS);
+    positions[root.id] = { x: 80 + col * COL_W, y: baseY + row * ROW_H };
+  });
+
+  if (soloRoots.length > 0) {
+    nextLeafRow += Math.ceil(soloRoots.length / GRID_COLS);
+  }
+
   for (const agent of agents) {
     if (!visited.has(agent.id)) {
       placeSubtree(agent, 0, visited);

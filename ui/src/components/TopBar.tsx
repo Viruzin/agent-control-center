@@ -1,4 +1,5 @@
 import { formatTokens } from "../format.js";
+import { isTerminalStatus } from "../state.js";
 import type {
   AgentNode,
   Alert,
@@ -32,11 +33,12 @@ export function TopBar({
   connectionStatus,
   compact,
 }: TopBarProps) {
-  const total = agents.length;
-  const activeCount = agents.filter((a) => a.status === "active").length;
-  const idleCount = agents.filter((a) => a.status === "idle").length;
-  const blockedAuthCount = agents.filter((a) => a.status === "blocked_auth").length;
-  const openQuestionCount = agents.filter((a) => a.status === "open_question").length;
+  const liveAgents = agents.filter((a) => !isTerminalStatus(a.status));
+  const total = liveAgents.length;
+  const activeCount = liveAgents.filter((a) => a.status === "active").length;
+  const idleCount = liveAgents.filter((a) => a.status === "idle").length;
+  const blockedAuthCount = liveAgents.filter((a) => a.status === "blocked_auth").length;
+  const openQuestionCount = liveAgents.filter((a) => a.status === "open_question").length;
   const unackedAlerts = alerts.filter((a) => !a.acknowledged).length;
   const aggregateTokens = agents.reduce((acc, a) => acc + a.token_usage.total_tokens, 0);
 
@@ -110,7 +112,7 @@ export function TopBar({
       <div class="topbar-row topbar-metrics">
         <div class="metric-strip" aria-label="Contadores globales de agentes">
           <span class="metric-pill">
-            <strong>{total}</strong> Totales
+            <strong>{total}</strong> En curso
           </span>
           <span class="metric-pill metric-active">
             <strong>{activeCount}</strong> Activos

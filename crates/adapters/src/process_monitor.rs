@@ -1,5 +1,5 @@
 //! Process monitoring adapter backed by `sysinfo` (`default-features = false, features = ["system"]`),
-//! tracking target agent executables plus their child process tree and providing fresh anti-TOCTOU
+//! tracking only configured agent executables and providing fresh anti-TOCTOU
 //! inspections via [`acc_core::policy::ProcessInspector`].
 
 use std::collections::{HashMap, HashSet};
@@ -169,7 +169,7 @@ impl ProcessMonitorConfig {
     }
 }
 
-/// Adapter that monitors configured agent executables and their descendant subprocess trees.
+/// Adapter that monitors configured agent executables (never arbitrary OS helper subprocesses).
 pub struct ProcessMonitorAdapter {
     config: ProcessMonitorConfig,
     source: Arc<dyn ProcessSnapshotSource>,
@@ -209,37 +209,16 @@ impl ProcessMonitorAdapter {
             .map(|n| n.to_ascii_lowercase())
             .collect();
 
-        let mut children_by_parent: HashMap<u32, Vec<&ObservedProcess>> = HashMap::new();
+        let self_pid = std::process::id();
         let mut by_pid: HashMap<u32, &ObservedProcess> = HashMap::new();
-        let mut roots = Vec::new();
+        let mut matched: HashSet<u32> = HashSet::new();
 
         for proc_info in &snapshot {
             by_pid.insert(proc_info.pid, proc_info);
-            if let Some(ppid) = proc_info.parent_pid {
-                children_by_parent.entry(ppid).or_default().push(proc_info);
-            }
-            if target_names.contains(&proc_info.name.to_ascii_lowercase()) {
-                roots.push(proc_info.pid);
-            }
-        }
-
-        // Expand BFS across descendants of every matching root executable.
-        let mut matched: HashSet<u32> = HashSet::new();
-        let mut root_set: HashSet<u32> = HashSet::new();
-        let mut stack = Vec::new();
-        for pid in roots {
-            if matched.insert(pid) {
-                root_set.insert(pid);
-                stack.push(pid);
-            }
-        }
-        while let Some(pid) = stack.pop() {
-            if let Some(children) = children_by_parent.get(&pid) {
-                for child in children {
-                    if matched.insert(child.pid) {
-                        stack.push(child.pid);
-                    }
-                }
+            if proc_info.pid != self_pid
+                && target_names.contains(&proc_info.name.to_ascii_lowercase())
+            {
+                matched.insert(proc_info.pid);
             }
         }
 
@@ -260,17 +239,24 @@ impl ProcessMonitorAdapter {
             };
             next_tracked.insert(*pid, proc_info.start_time_secs);
 
-            let is_root = root_set.contains(pid);
-            let parent_id = if is_root {
-                None
-            } else {
-                proc_info.parent_pid.and_then(|ppid| {
-                    by_pid
-                        .get(&ppid)
-                        .filter(|_| matched.contains(&ppid))
-                        .map(|parent| process_agent_id(parent.pid, parent.start_time_secs))
-                })
-            };
+            // Walk upward through `by_pid` with a cycle guard to find the nearest matched ancestor.
+            let mut visited_ancestors: HashSet<u32> = HashSet::new();
+            visited_ancestors.insert(*pid);
+            let mut parent_id = None;
+            let mut cursor_ppid = proc_info.parent_pid;
+            while let Some(ppid) = cursor_ppid {
+                if !visited_ancestors.insert(ppid) {
+                    break;
+                }
+                if matched.contains(&ppid) {
+                    if let Some(parent) = by_pid.get(&ppid) {
+                        parent_id = Some(process_agent_id(parent.pid, parent.start_time_secs));
+                    }
+                    break;
+                }
+                cursor_ppid = by_pid.get(&ppid).and_then(|p| p.parent_pid);
+            }
+            let is_root = parent_id.is_none();
 
             let agent_id = process_agent_id(proc_info.pid, proc_info.start_time_secs);
             let node = AgentNode {

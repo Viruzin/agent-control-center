@@ -192,6 +192,53 @@ pub fn default_db_path() -> PathBuf {
     default_data_dir().join("state.db")
 }
 
+/// Resolves a regular `.exe` path for `agy.exe` without invoking a shell (strictly rejects
+/// `.cmd`/`.bat` shims and symlinks/reparse points).
+#[must_use]
+pub fn resolve_agy_exe_path() -> Option<PathBuf> {
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA")
+        && !local_app_data.is_empty()
+    {
+        let candidate = PathBuf::from(local_app_data)
+            .join("agy")
+            .join("bin")
+            .join("agy.exe");
+        if is_safe_exe_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join("agy.exe");
+            if is_safe_exe_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+fn is_safe_exe_file(path: &Path) -> bool {
+    let is_exe = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    if !is_exe {
+        return false;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    fs::canonicalize(path)
+        .ok()
+        .is_some_and(|canon| canon.is_file())
+}
+
 /// Loads and validates `allowlist.json`. If no explicit path is provided and no default file
 /// exists next to the executable, falls back to a strict empty allowlist (zero launchable tasks).
 pub fn load_allowlist(explicit_path: Option<&Path>) -> Result<AllowlistConfig, ServerError> {

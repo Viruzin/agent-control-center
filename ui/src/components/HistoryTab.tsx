@@ -41,7 +41,7 @@ export function HistoryTab({
     <section class="panel-page" aria-label="Historial de sesiones">
       <div class="panel-toolbar">
         <div class="toolbar-left">
-          <h2>Historial (SQLite WAL)</h2>
+          <h2>Historial ({filtered.length})</h2>
           <input
             type="search"
             class="search-input"
