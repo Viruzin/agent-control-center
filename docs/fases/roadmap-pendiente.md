@@ -1,25 +1,21 @@
 ---
-title: Roadmap Pendiente (Fases 4–5 y Release)
+title: Roadmap Pendiente (Release v0.1.0 y Fase 5)
 type: phase
-phase: 4
+phase: 5
 status: planned
-prev: "[[fase-3-frontend-ui]]"
+prev: "[[fase-4-godot-streaming]]"
 updated: 2026-12-26
 tags:
   - fase
   - roadmap
 ---
 
-# Roadmap Pendiente (Fases 4–5 y Release)
+# Roadmap Pendiente (Release v0.1.0 y Fase 5)
 
-Anterior (hermano): [[fase-3-frontend-ui|Fase 3 — Frontend Autocontenido (ui/) y Plugin Antigravity]]
+Anterior (hermano): [[fase-4-godot-streaming|Fase 4 — Streaming en Vivo (Godot Runner)]]
 
 > [!note] División progresiva
-> Al iniciar cada fase (p. ej. Fase 4 o Fase 5), crear su nodo dedicado `docs/fases/fase-N-<slug>.md`, mover sus checkboxes allí y encadenarla con `prev`/`next` a su fase hermana siguiendo `docs/DOC_STANDARDS.md` (sin enlazar todas a `docs/index.md`).
-
-## Fase 4 — Streaming en Vivo (Godot Runner)
-
-- [ ] **4.1** Actualizar `run-daily-godot-research.ps1` para escritura en streaming línea a línea hacia `.ndjson` manteniendo 100% ASCII puro y auditoría post-ejecución; validar con `Parser::ParseFile`.
+> Al iniciar cada fase (p. ej. Fase 5), crear su nodo dedicado `docs/fases/fase-N-<slug>.md`, mover sus checkboxes allí y encadenarla con `prev`/`next` a su fase hermana siguiendo `docs/DOC_STANDARDS.md` (sin enlazar todas a `docs/index.md`).
 
 ## Cierre y Release `v0.1.0`
 

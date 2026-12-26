@@ -4,7 +4,7 @@ type: phase
 phase: 3
 status: done
 prev: "[[fase-2-daemon-rust]]"
-next: "[[roadmap-pendiente]]"
+next: "[[fase-4-godot-streaming]]"
 updated: 2026-12-26
 tags:
   - fase
@@ -15,7 +15,7 @@ tags:
 
 # Fase 3 — Frontend Autocontenido (`ui/`) y Plugin Antigravity
 
-Anterior (hermano): [[fase-2-daemon-rust|Fase 2 — Daemon Único y Proxy MCP en Rust]] · Siguiente (hermano): [[roadmap-pendiente|Roadmap Pendiente (Fases 4–5 y Release)]]
+Anterior (hermano): [[fase-2-daemon-rust|Fase 2 — Daemon Único y Proxy MCP en Rust]] · Siguiente (hermano): [[fase-4-godot-streaming|Fase 4 — Streaming en Vivo (Godot Runner)]]
 
 ## Hijos
 
