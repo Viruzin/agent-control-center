@@ -4,7 +4,7 @@ type: phase
 phase: 1
 status: done
 parent: "[[index]]"
-next: "[[roadmap-pendiente]]"
+next: "[[fase-2-daemon-rust]]"
 updated: 2026-12-20
 tags:
   - fase
@@ -13,7 +13,7 @@ tags:
 
 # Fase 1 — Endurecimiento Inicial y Cimientos
 
-Padre: [[index|Índice]] · Siguiente (hermano): [[roadmap-pendiente|Roadmap Pendiente]]
+Padre: [[index|Índice]] · Siguiente (hermano): [[fase-2-daemon-rust|Fase 2 — Daemon Único y Proxy MCP en Rust]]
 
 ## Hijos
 

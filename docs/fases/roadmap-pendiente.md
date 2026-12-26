@@ -1,34 +1,21 @@
 ---
-title: Roadmap Pendiente (Fases 2–5 y Release)
+title: Roadmap Pendiente (Fases 3–5 y Release)
 type: phase
-phase: 2
+phase: 3
 status: planned
-prev: "[[fase-1-cimientos]]"
-updated: 2026-12-20
+prev: "[[fase-2-daemon-rust]]"
+updated: 2026-12-26
 tags:
   - fase
   - roadmap
 ---
 
-# Roadmap Pendiente (Fases 2–5 y Release)
+# Roadmap Pendiente (Fases 3–5 y Release)
 
-Anterior (hermano): [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]]
+Anterior (hermano): [[fase-2-daemon-rust|Fase 2 — Daemon Único y Proxy MCP en Rust]]
 
 > [!note] División progresiva
-> Al iniciar cada fase (p. ej. Fase 2 o Fase 3), crear su nodo dedicado `docs/fases/fase-N-<slug>.md`, mover sus checkboxes allí y encadenarla con `prev`/`next` a su fase hermana siguiendo `docs/DOC_STANDARDS.md` (sin enlazar todas a `docs/index.md`).
-
-## Prerrequisito Fase 2 — Toolchain Rust
-
-- [x] Instalar Visual Studio 2022 Build Tools (carga `Microsoft.VisualStudio.Workload.VCTools`) — `17.14.47`, MSVC `14.44.35207`.
-- [x] Instalar `rustup` (`rustc` + `cargo`) — `rustup 1.29.3`, `rustc 1.100.1`, `cargo 1.100.1` (`clippy`, `rustfmt`).
-- [x] Instalar `cargo-audit` y `cargo-deny` (`cargo install --locked cargo-audit cargo-deny`) — `cargo-audit 0.23.0`, `cargo-deny 0.22.3`.
-
-## Fase 2 — Daemon Único y Proxy MCP en Rust (`crates/{core,adapters,server}`)
-
-- [ ] **2.1 Workspace + Core base:** `Cargo.toml` (workspace + lints `clippy` deny + `profile.release` abort/overflow-checks), `crates/core` (`#![forbid(unsafe_code)]`, `model.rs` incluyendo `AgentRole::Verifier`, `scrub.rs` Secret Scrubber MCP01 + tests unitarios).
-- [ ] **2.2 Persistencia, Verificador y Políticas:** `crates/core` (`store.rs` SQLite WAL + worker `spawn_blocking` tras canal acotado, `verifier.rs` determinista 0 tokens, `policy.rs` allowlist/anti-TOCTOU/rate-limit/circuit-breaker/ASI01 + tests).
-- [ ] **2.3 Adaptadores de fuentes:** `crates/adapters` (`#![forbid(unsafe_code)]`, utilidades FS seguras CWE-59 + límite duro de bytes por línea, `headless_ndjson.rs` con `notify` + rescan por offset, `antigravity_transcript.rs`, `process_monitor.rs` + tests con fixtures).
-- [ ] **2.4 Servidor Daemon + IPC + MCP + Web:** `crates/server` (`ipc.rs` Windows Named Pipe con DACL SDDL y `// SAFETY:`, `web.rs` `axum` en `127.0.0.1` con validación `Host`/`Origin`/nonce/cookie `HttpOnly; SameSite=Strict`/WS, `mcp.rs` vía `rmcp` `transport-io`, `main.rs` `--mode daemon|mcp` y `--open` + tests de seguridad).
+> Al iniciar cada fase (p. ej. Fase 3 o Fase 4), crear su nodo dedicado `docs/fases/fase-N-<slug>.md`, mover sus checkboxes allí y encadenarla con `prev`/`next` a su fase hermana siguiendo `docs/DOC_STANDARDS.md` (sin enlazar todas a `docs/index.md`).
 
 ## Fase 3 — Frontend Autocontenido (`ui/`) y Plugin Antigravity
 
