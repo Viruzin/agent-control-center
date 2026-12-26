@@ -907,7 +907,7 @@ fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection, StoreError>
         .map_err(|err| StoreError::Database(err.to_string()))?;
 
     if current_version < SCHEMA_VERSION {
-        conn.execute_batch(&format!(
+        conn.execute_batch(
             "BEGIN IMMEDIATE;
              CREATE TABLE IF NOT EXISTS events (
                  seq          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -983,14 +983,16 @@ fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection, StoreError>
                  SELECT RAISE(ABORT, 'audit_log is append-only: DELETE forbidden');
              END;
 
-             PRAGMA user_version = {SCHEMA_VERSION};
-             COMMIT;"
-        ))
+             COMMIT;",
+        )
         .map_err(|err| StoreError::Database(err.to_string()))?;
 
         // Idempotent v1 -> v2 upgrade for existing databases whose `alerts` table predates
-        // `resolved`, `resolved_at_ms`, and `resolution_reason`.
+        // `resolved`, `resolved_at_ms`, and `resolution_reason`. Must succeed before bumping
+        // `PRAGMA user_version` so a failed ALTER TABLE is retried on the next open.
         ensure_alerts_v2_columns(&conn)?;
+        conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
+            .map_err(|err| StoreError::Database(err.to_string()))?;
     }
 
     Ok(conn)

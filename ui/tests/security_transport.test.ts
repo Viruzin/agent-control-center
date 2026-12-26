@@ -5,14 +5,19 @@ import test from "node:test";
 import { isSafeHttpUrl } from "../src/security.ts";
 import {
   TWO_HOURS_MS,
+  CANVAS_COL_STEP,
+  CANVAS_ROW_STEP,
   applyIncrementalEvent,
   applySnapshot,
   computeAutoLayout,
   createInitialDashboardState,
+  findNearestFreeSlot,
   isDashboardActiveAgent,
+  isLiveWorkingStatus,
   isOpenAlert,
   isRootSidebarAgent,
   isVisibleOnCanvas,
+  resolveCanvasPositions,
 } from "../src/state.ts";
 import { createDualTransport, type McpAppClientLike } from "../src/transport.ts";
 import type { AgentNode, PollStateSnapshot } from "../src/types.ts";
@@ -518,4 +523,67 @@ test("fetchSubagents uses get_subagents in MCP App mode and /api/subagents in HT
   assert.equal(httpSubs[0]?.id, "sub-2");
   assert.ok(seenUrls.some((u) => u === "/api/subagents?parent_id=agent-1"));
   wsTransport.stop();
+});
+
+test("isLiveWorkingStatus excludes idle and terminal statuses", () => {
+  assert.equal(isLiveWorkingStatus("active"), true);
+  assert.equal(isLiveWorkingStatus("blocked_auth"), true);
+  assert.equal(isLiveWorkingStatus("open_question"), true);
+  assert.equal(isLiveWorkingStatus("error"), true);
+  assert.equal(isLiveWorkingStatus("idle"), false);
+  assert.equal(isLiveWorkingStatus("completed"), false);
+  assert.equal(isLiveWorkingStatus("stopped"), false);
+});
+
+test("findNearestFreeSlot places at center when clear and avoids collisions when occupied", () => {
+  const free = findNearestFreeSlot({ x: 500, y: 400 }, []);
+  assert.deepEqual(free, { x: 352, y: 310 });
+
+  const avoided = findNearestFreeSlot({ x: 500, y: 400 }, [free]);
+  assert.notDeepEqual(avoided, free);
+  assert.ok(
+    Math.abs(avoided.x - free.x) >= CANVAS_COL_STEP ||
+      Math.abs(avoided.y - free.y) >= CANVAS_ROW_STEP,
+  );
+});
+
+test("resolveCanvasPositions anchors subagents in compact 3-row columns beside their parent", () => {
+  const parent = sampleAgent({ id: "root", parent_id: null, status: "active" });
+  const children = [1, 2, 3, 4, 5].map((i) =>
+    sampleAgent({
+      id: `sub-${i}`,
+      parent_id: "root",
+      status: i === 1 ? "active" : "completed",
+      updated_at_ms: 1000 + i,
+    }),
+  );
+  const canvasNodes = {
+    root: { agent_id: "root", x: 400, y: 300, pinned: true, hidden: false, updated_at_ms: 1 },
+    // Unpinned stale coordinates on a subagent must be ignored in favor of parent-anchored layout.
+    "sub-2": {
+      agent_id: "sub-2",
+      x: 50,
+      y: 2800,
+      pinned: false,
+      hidden: false,
+      updated_at_ms: 1,
+    },
+  };
+
+  const pos = resolveCanvasPositions([parent, ...children], canvasNodes, {});
+  assert.deepEqual(pos["root"], { x: 400, y: 300 });
+  // Active subagent placed first in column 1 directly to the right of root.
+  assert.equal(pos["sub-1"]?.x, 400 + CANVAS_COL_STEP);
+  // 4th and 5th children wrap into column 2 instead of stretching far downward.
+  const col1 = children.filter((c) => pos[c.id]?.x === 400 + CANVAS_COL_STEP);
+  const col2 = children.filter((c) => pos[c.id]?.x === 400 + CANVAS_COL_STEP * 2);
+  assert.equal(col1.length, 3);
+  assert.equal(col2.length, 2);
+  assert.ok(Math.abs((pos["sub-2"]?.y ?? 9999) - 300) <= CANVAS_ROW_STEP);
+
+  // Dragging the parent drags unpinned subagents along with it.
+  const dragged = resolveCanvasPositions([parent, ...children], canvasNodes, {
+    root: { x: 800, y: 600 },
+  });
+  assert.equal(dragged["sub-1"]?.x, 800 + CANVAS_COL_STEP);
 });

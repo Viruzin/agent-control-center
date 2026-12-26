@@ -41,6 +41,10 @@ export function App() {
   const [loadingTimeline, setLoadingTimeline] = useState(false);
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
   const [loadingSubagentsFor, setLoadingSubagentsFor] = useState<string | null>(null);
+  const [pendingFocusTarget, setPendingFocusTarget] = useState<{
+    agentId: string;
+    seq: number;
+  } | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [compact, setCompact] = useState(
@@ -283,7 +287,6 @@ export function App() {
   }
 
   function handleAddToCanvas(agent: AgentNode): void {
-    const existing = state.canvasNodes[agent.id];
     setState((prev) =>
       prev.agents.some((a) => a.id === agent.id)
         ? prev
@@ -292,13 +295,14 @@ export function App() {
     void handleUpdateLayout([
       {
         agent_id: agent.id,
-        x: existing?.x ?? 120,
-        y: existing?.y ?? 100,
+        x: 0,
+        y: 0,
         pinned: true,
         hidden: false,
         updated_at_ms: Date.now(),
       },
     ]);
+    setPendingFocusTarget((prev) => ({ agentId: agent.id, seq: (prev?.seq ?? 0) + 1 }));
     setActiveTab("canvas");
   }
 
@@ -397,7 +401,7 @@ export function App() {
               onRequestStop={(agent) => setStopTarget(agent)}
               onUpdateLayout={(nodes) => void handleUpdateLayout(nodes)}
               onToggleSubagents={(parentId) => void handleToggleSubagents(parentId)}
-              onOpenExternal={(url) => void transportRef.current?.openExternalUrl(url)}
+              pendingFocusTarget={pendingFocusTarget}
               onOpenHistory={() => setActiveTab("history")}
             />
           )}

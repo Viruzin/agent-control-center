@@ -445,7 +445,7 @@ impl DaemonService {
                 .await
                 .map_err(|err| ServerError::Store(err.to_string()))?
                 .into_iter()
-                .next()
+                .find(|n| n.provider != ProviderKind::ProcessMonitor)
                 .ok_or_else(|| ServerError::NotFound(format!("agent '{agent_id}' not found")))?,
         };
         let events = self.get_timeline(agent_id, 50).await?;

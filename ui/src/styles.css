@@ -351,6 +351,7 @@ body,
 
 .sidebar-bulk {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 

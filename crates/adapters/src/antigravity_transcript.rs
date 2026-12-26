@@ -1,7 +1,7 @@
 //! Adapter for Antigravity conversation logs (`<brain>/<uuid>/.system_generated/logs/transcript.jsonl`)
 //! plus optional loopback-only enrichment via local `ConversationService` Connect HTTP+JSON RPC.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -404,6 +404,10 @@ pub struct TranscriptConversationState {
     pub role: AgentRole,
     /// Optional descriptive name (e.g., subagent role label).
     pub name: Option<String>,
+    /// Deadline (Unix epoch ms) of an active one-shot `schedule` timer, if any.
+    pub pending_timer_until_ms: Option<i64>,
+    /// Background task IDs associated with pending `schedule` timers.
+    pub pending_timer_task_ids: HashSet<String>,
 }
 
 impl Default for TranscriptConversationState {
@@ -428,6 +432,8 @@ impl Default for TranscriptConversationState {
             parent_id: None,
             role: AgentRole::Coordinator,
             name: None,
+            pending_timer_until_ms: None,
+            pending_timer_task_ids: HashSet::new(),
         }
     }
 }
@@ -596,6 +602,39 @@ pub fn parse_transcript_line(
         return out;
     }
 
+    if entry_type == "SYSTEM_MESSAGE" {
+        if let Some(content) = entry.get("content").and_then(Value::as_str) {
+            if !state.pending_timer_task_ids.is_empty() {
+                state.pending_timer_task_ids.retain(|task_id| {
+                    let is_sender = content.contains(&format!("sender={task_id}"));
+                    let is_canceled = content.contains(task_id) && content.contains("was canceled");
+                    !(is_sender || is_canceled)
+                });
+                if state.pending_timer_task_ids.is_empty() {
+                    state.pending_timer_until_ms = None;
+                }
+            }
+            if state.parent_id.is_some()
+                && content.contains("[Message]")
+                && state.last_status != AgentStatus::Active
+            {
+                state.last_status = AgentStatus::Active;
+                state.blocked_reason = None;
+                state.completed_at_ms = None;
+                state.completed_emitted = false;
+                out.push(make_event(
+                    &agent_id,
+                    ts_ms,
+                    EventKind::StatusChanged {
+                        status: AgentStatus::Active,
+                        reason: None,
+                    },
+                ));
+            }
+        }
+        return out;
+    }
+
     let mut has_ask_question = false;
     let mut ask_question_reason: Option<String> = None;
     let mut has_other_tools = false;
@@ -647,6 +686,39 @@ pub fn parse_transcript_line(
                         .unwrap_or_else(|| "Subagent".to_owned());
                     state.pending_subagent_role = Some(role);
                     state.action_count = state.action_count.saturating_add(1);
+                }
+                "schedule" => {
+                    has_other_tools = true;
+                    state.action_count = state.action_count.saturating_add(1);
+                    let duration_secs = args
+                        .and_then(|a| a.get("DurationSeconds"))
+                        .map(decode_arg_value)
+                        .and_then(|v| {
+                            v.as_i64()
+                                .or_else(|| v.as_u64().and_then(|u| i64::try_from(u).ok()))
+                                .or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+                        });
+                    let summary = if let Some(secs) = duration_secs.filter(|s| *s > 0) {
+                        let clamped = secs.min(3600);
+                        state.pending_timer_until_ms =
+                            Some(ts_ms.saturating_add(clamped.saturating_mul(1000)));
+                        format!("Esperando temporizador ({clamped}s)")
+                    } else {
+                        "schedule".to_owned()
+                    };
+                    let activity = ToolActivity {
+                        tool_name: "schedule".to_owned(),
+                        summary,
+                        target_path: None,
+                        target_url: None,
+                        started_at_ms: ts_ms,
+                    };
+                    state.current_tool = Some(activity.clone());
+                    out.push(make_event(
+                        &agent_id,
+                        ts_ms,
+                        EventKind::ToolStarted { activity },
+                    ));
                 }
                 _ => {
                     has_other_tools = true;
@@ -718,22 +790,60 @@ pub fn parse_transcript_line(
                     },
                 ));
             }
-        } else if entry_status.eq_ignore_ascii_case("DONE")
-            && !matches!(
+        } else if entry_status.eq_ignore_ascii_case("DONE") {
+            let timer_pending = state
+                .pending_timer_until_ms
+                .is_some_and(|until| ts_ms < until.saturating_add(15_000))
+                || !state.pending_timer_task_ids.is_empty();
+            if timer_pending {
+                if state.last_status != AgentStatus::Active {
+                    state.last_status = AgentStatus::Active;
+                    state.blocked_reason = None;
+                    state.completed_at_ms = None;
+                    state.completed_emitted = false;
+                    out.push(make_event(
+                        &agent_id,
+                        ts_ms,
+                        EventKind::StatusChanged {
+                            status: AgentStatus::Active,
+                            reason: None,
+                        },
+                    ));
+                }
+            } else if state.parent_id.is_some() {
+                if !matches!(
+                    state.last_status,
+                    AgentStatus::Completed | AgentStatus::Stopped
+                ) {
+                    state.last_status = AgentStatus::Completed;
+                    state.completed_at_ms = Some(ts_ms);
+                    state.completed_emitted = true;
+                    state.blocked_reason = None;
+                    complete_open_tasks(&mut state.task_history, ts_ms);
+                    out.push(make_event(
+                        &agent_id,
+                        ts_ms,
+                        EventKind::StatusChanged {
+                            status: AgentStatus::Completed,
+                            reason: None,
+                        },
+                    ));
+                }
+            } else if !matches!(
                 state.last_status,
                 AgentStatus::Idle | AgentStatus::Completed | AgentStatus::Stopped
-            )
-        {
-            state.last_status = AgentStatus::Idle;
-            state.blocked_reason = None;
-            out.push(make_event(
-                &agent_id,
-                ts_ms,
-                EventKind::StatusChanged {
-                    status: AgentStatus::Idle,
-                    reason: None,
-                },
-            ));
+            ) {
+                state.last_status = AgentStatus::Idle;
+                state.blocked_reason = None;
+                out.push(make_event(
+                    &agent_id,
+                    ts_ms,
+                    EventKind::StatusChanged {
+                        status: AgentStatus::Idle,
+                        reason: None,
+                    },
+                ));
+            }
         }
     } else if has_ask_question {
         state.last_status = AgentStatus::OpenQuestion;
@@ -749,6 +859,14 @@ pub fn parse_transcript_line(
     }
 
     if let Some(content) = entry.get("content").and_then(Value::as_str) {
+        if entry_type == "GENERIC"
+            && entry_status.eq_ignore_ascii_case("RUNNING")
+            && state.pending_timer_until_ms.is_some()
+            && let Some(task_id) = extract_running_task_id(content)
+        {
+            state.pending_timer_task_ids.insert(task_id);
+        }
+
         if let Some(child_id) = extract_spawned_conversation_id(content) {
             let role_label = state
                 .pending_subagent_role
@@ -910,6 +1028,16 @@ pub fn extract_task_summary(raw: &str, scrubber: &SecretScrubber) -> Option<Stri
     }
     let selected = chosen.or(fallback)?;
     Some(scrubber.scrub_text(&truncate_chars(selected, 120)))
+}
+
+fn extract_running_task_id(content: &str) -> Option<String> {
+    let idx = content.find("task id: ")?;
+    let rest = &content[idx.saturating_add("task id: ".len())..];
+    let token: String = rest
+        .chars()
+        .take_while(|c| !c.is_whitespace() && *c != ',' && *c != ';' && *c != ')')
+        .collect();
+    if token.is_empty() { None } else { Some(token) }
 }
 
 fn extract_spawned_conversation_id(content: &str) -> Option<String> {
@@ -1124,14 +1252,50 @@ impl AntigravityTranscriptAdapter {
             }
         }
 
-        // Apply discovered parent→child metadata regardless of directory scan order.
+        // Apply discovered parent→child metadata regardless of directory scan order, including
+        // live-spawned subagents already present in `state.conversations`.
         let spawned_snapshot = state.spawned_children.clone();
+        for (child_id, (parent_id, role_label)) in &spawned_snapshot {
+            if let Some(conv_state) = state.conversations.get_mut(child_id)
+                && conv_state.parent_id.is_none()
+            {
+                conv_state.parent_id = Some(parent_id.clone());
+                conv_state.role = infer_role(role_label);
+                conv_state.name = Some(role_label.clone());
+            }
+        }
         for conv_id in &initial_conv_ids {
             if let Some(conv_state) = state.conversations.get_mut(conv_id) {
                 if let Some((parent_id, role_label)) = spawned_snapshot.get(conv_id) {
                     conv_state.parent_id = Some(parent_id.clone());
                     conv_state.role = infer_role(role_label);
                     conv_state.name = Some(role_label.clone());
+                }
+                if conv_state
+                    .pending_timer_until_ms
+                    .is_some_and(|until| now_ms > until.saturating_add(15_000))
+                {
+                    conv_state.pending_timer_until_ms = None;
+                    conv_state.pending_timer_task_ids.clear();
+                    if conv_state.last_status == AgentStatus::Active {
+                        conv_state.last_status = if conv_state.parent_id.is_some() {
+                            AgentStatus::Completed
+                        } else {
+                            AgentStatus::Idle
+                        };
+                    }
+                }
+                if conv_state.parent_id.is_some() && conv_state.last_status == AgentStatus::Idle {
+                    let done_ts = if conv_state.last_activity_ms > 0 {
+                        conv_state.last_activity_ms
+                    } else {
+                        now_ms
+                    };
+                    conv_state.last_status = AgentStatus::Completed;
+                    conv_state.completed_at_ms = Some(done_ts);
+                    conv_state.completed_emitted = true;
+                    conv_state.blocked_reason = None;
+                    complete_open_tasks(&mut conv_state.task_history, done_ts);
                 }
                 let age_ms = now_ms.saturating_sub(conv_state.last_activity_ms);
                 if conv_state.last_activity_ms > 0 && age_ms > historical_ms {
@@ -1155,10 +1319,77 @@ impl AntigravityTranscriptAdapter {
 
         events.extend(live_events);
 
-        // Close live Idle conversations to Completed once after exceeding `idle_completed_after`.
+        // Expire overdue `schedule` timers and close finished subagents/idle conversations cleanly.
         for (conv_id, conv_state) in &mut state.conversations {
-            if conv_state.announced
+            if !conv_state.announced {
+                continue;
+            }
+            if conv_state
+                .pending_timer_until_ms
+                .is_some_and(|until| now_ms > until.saturating_add(15_000))
+            {
+                conv_state.pending_timer_until_ms = None;
+                conv_state.pending_timer_task_ids.clear();
+                if conv_state.last_status == AgentStatus::Active {
+                    let ts_ms = if conv_state.last_activity_ms > 0 {
+                        conv_state.last_activity_ms
+                    } else {
+                        now_ms
+                    };
+                    if conv_state.parent_id.is_some() {
+                        conv_state.last_status = AgentStatus::Completed;
+                        conv_state.completed_at_ms = Some(ts_ms);
+                        conv_state.completed_emitted = true;
+                        conv_state.blocked_reason = None;
+                        complete_open_tasks(&mut conv_state.task_history, ts_ms);
+                        events.push(make_event(
+                            &format!("ag:{conv_id}"),
+                            ts_ms,
+                            EventKind::StatusChanged {
+                                status: AgentStatus::Completed,
+                                reason: None,
+                            },
+                        ));
+                    } else {
+                        conv_state.last_status = AgentStatus::Idle;
+                        conv_state.blocked_reason = None;
+                        events.push(make_event(
+                            &format!("ag:{conv_id}"),
+                            ts_ms,
+                            EventKind::StatusChanged {
+                                status: AgentStatus::Idle,
+                                reason: None,
+                            },
+                        ));
+                    }
+                    continue;
+                }
+            }
+            if conv_state.parent_id.is_some()
                 && conv_state.last_status == AgentStatus::Idle
+                && !conv_state.completed_emitted
+            {
+                let done_ts = if conv_state.last_activity_ms > 0 {
+                    conv_state.last_activity_ms
+                } else {
+                    now_ms
+                };
+                conv_state.last_status = AgentStatus::Completed;
+                conv_state.completed_at_ms = Some(done_ts);
+                conv_state.completed_emitted = true;
+                conv_state.blocked_reason = None;
+                complete_open_tasks(&mut conv_state.task_history, done_ts);
+                events.push(make_event(
+                    &format!("ag:{conv_id}"),
+                    done_ts,
+                    EventKind::StatusChanged {
+                        status: AgentStatus::Completed,
+                        reason: None,
+                    },
+                ));
+                continue;
+            }
+            if conv_state.last_status == AgentStatus::Idle
                 && !conv_state.completed_emitted
                 && conv_state.last_activity_ms > 0
                 && now_ms.saturating_sub(conv_state.last_activity_ms) >= idle_completed_ms
@@ -1620,6 +1851,117 @@ mod tests {
             state.task_history[1].completed_at_ms,
             Some(1_798_279_400_000)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn schedule_timer_keeps_agent_active_until_wakeup_message_arrives() -> Result<(), AdapterError>
+    {
+        let scrubber = SecretScrubber::new().map_err(|e| AdapterError::Config(e.to_string()))?;
+        let mut state = TranscriptConversationState::default();
+
+        let sched = r#"{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T17:23:17Z","tool_calls":[{"name":"schedule","args":{"DurationSeconds":"30","Prompt":"\"Say hi\""}}]}"#;
+        let _ = parse_transcript_line(
+            "conv-timer",
+            sched,
+            &mut state,
+            &scrubber,
+            1_798_305_797_000,
+        );
+        assert_eq!(state.last_status, AgentStatus::Active);
+        assert_eq!(
+            state.current_tool.as_ref().map(|t| t.summary.as_str()),
+            Some("Esperando temporizador (30s)")
+        );
+        assert!(state.pending_timer_until_ms.is_some());
+
+        let running = r#"{"type":"GENERIC","status":"RUNNING","created_at":"2026-12-26T17:23:29Z","content":"Tool is running as a background task with task id: conv-timer/task-695\nTask Description: Timer: 30s"}"#;
+        let _ = parse_transcript_line(
+            "conv-timer",
+            running,
+            &mut state,
+            &scrubber,
+            1_798_305_809_000,
+        );
+        assert!(state.pending_timer_task_ids.contains("conv-timer/task-695"));
+
+        let waiting = r#"{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T17:23:30Z","content":"Esperando 30 segundos..."}"#;
+        let _ = parse_transcript_line(
+            "conv-timer",
+            waiting,
+            &mut state,
+            &scrubber,
+            1_798_305_810_000,
+        );
+        assert_eq!(
+            state.last_status,
+            AgentStatus::Active,
+            "agent waiting on active schedule timer must stay Active"
+        );
+
+        let wakeup = r#"{"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-26T17:24:00Z","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-26T17:23:59Z sender=conv-timer/task-695 priority=MESSAGE_PRIORITY_HIGH content=Say hi\n</SYSTEM_MESSAGE>"}"#;
+        let _ = parse_transcript_line(
+            "conv-timer",
+            wakeup,
+            &mut state,
+            &scrubber,
+            1_798_305_840_000,
+        );
+        assert!(state.pending_timer_task_ids.is_empty());
+        assert!(state.pending_timer_until_ms.is_none());
+
+        let reply = r#"{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T17:24:00Z","content":"Hola"}"#;
+        let _ = parse_transcript_line(
+            "conv-timer",
+            reply,
+            &mut state,
+            &scrubber,
+            1_798_305_840_000,
+        );
+        assert_eq!(state.last_status, AgentStatus::Idle);
+        Ok(())
+    }
+
+    #[test]
+    fn finished_subagent_transitions_directly_to_completed_not_idle() -> Result<(), AdapterError> {
+        let scrubber = SecretScrubber::new().map_err(|e| AdapterError::Config(e.to_string()))?;
+        let mut state = TranscriptConversationState {
+            parent_id: Some("ag:root-1".to_owned()),
+            role: AgentRole::Verifier,
+            ..Default::default()
+        };
+
+        let task = r#"{"type":"USER_INPUT","status":"DONE","created_at":"2026-12-26T17:20:00Z","content":"Audit branch"}"#;
+        let _ = parse_transcript_line("sub-1", task, &mut state, &scrubber, 1_798_305_600_000);
+        assert_eq!(state.last_status, AgentStatus::Active);
+
+        let done = r#"{"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-12-26T17:22:00Z","content":"VEREDICTO: PASS"}"#;
+        let evs = parse_transcript_line("sub-1", done, &mut state, &scrubber, 1_798_305_720_000);
+        assert_eq!(state.last_status, AgentStatus::Completed);
+        assert_eq!(state.completed_at_ms, Some(1_798_305_720_000));
+        assert!(state.completed_emitted);
+        assert!(evs.iter().any(|ev| matches!(
+            ev.kind,
+            EventKind::StatusChanged {
+                status: AgentStatus::Completed,
+                ..
+            }
+        )));
+
+        // A follow-up message from the parent wakes the subagent back to Active.
+        let wake = r#"{"type":"SYSTEM_MESSAGE","status":"DONE","created_at":"2026-12-26T17:23:00Z","content":"<SYSTEM_MESSAGE>\n[Message] sender=ag:root-1 content=Round 2\n</SYSTEM_MESSAGE>"}"#;
+        let wake_evs =
+            parse_transcript_line("sub-1", wake, &mut state, &scrubber, 1_798_305_780_000);
+        assert_eq!(state.last_status, AgentStatus::Active);
+        assert!(state.completed_at_ms.is_none());
+        assert!(!state.completed_emitted);
+        assert!(wake_evs.iter().any(|ev| matches!(
+            ev.kind,
+            EventKind::StatusChanged {
+                status: AgentStatus::Active,
+                ..
+            }
+        )));
         Ok(())
     }
 }
