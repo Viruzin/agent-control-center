@@ -34,7 +34,7 @@ const MAX_RPC_RESPONSE_BYTES: usize = 1024 * 1024;
 const WATCH_TRIGGER_CAPACITY: usize = 32;
 
 /// Configuration for [`ConversationServiceClient`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConversationServiceConfig {
     /// Loopback `host:port` (strictly `127.0.0.1:<port>`, `[::1]:<port>`, or `localhost:<port>`).
     pub ls_address: String,
@@ -42,6 +42,16 @@ pub struct ConversationServiceConfig {
     pub csrf_token: String,
     /// Per-request timeout.
     pub timeout: Duration,
+}
+
+impl std::fmt::Debug for ConversationServiceConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConversationServiceConfig")
+            .field("ls_address", &self.ls_address)
+            .field("csrf_token", &"[REDACTED]")
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 /// Summary metadata returned by local `ConversationService`.
@@ -61,12 +71,23 @@ pub struct ConversationSummary {
 
 /// Minimal loopback-only Connect HTTP+JSON client for Antigravity `ConversationService`
 /// (zero `reqwest`, strict anti-SSRF validation).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ConversationServiceClient {
     host_header: String,
     connect_addr: String,
     csrf_token: String,
     timeout: Duration,
+}
+
+impl std::fmt::Debug for ConversationServiceClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConversationServiceClient")
+            .field("host_header", &self.host_header)
+            .field("connect_addr", &self.connect_addr)
+            .field("csrf_token", &"[REDACTED]")
+            .field("timeout", &self.timeout)
+            .finish()
+    }
 }
 
 impl ConversationServiceClient {
@@ -926,5 +947,29 @@ impl AgentSourceAdapter for AntigravityTranscriptAdapter {
                 }
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_csrf_token_in_debug_output() -> Result<(), AdapterError> {
+        let secret = "csrf-super-secret-value-98765";
+        let cfg = ConversationServiceConfig {
+            ls_address: "127.0.0.1:41234".to_owned(),
+            csrf_token: secret.to_owned(),
+            timeout: Duration::from_secs(2),
+        };
+        let cfg_debug = format!("{cfg:?}");
+        assert!(!cfg_debug.contains(secret));
+        assert!(cfg_debug.contains("[REDACTED]"));
+
+        let client = ConversationServiceClient::new(cfg)?;
+        let client_debug = format!("{client:?}");
+        assert!(!client_debug.contains(secret));
+        assert!(client_debug.contains("[REDACTED]"));
+        Ok(())
     }
 }

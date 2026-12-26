@@ -1,5 +1,5 @@
 ---
-title: Investigación Fase 2.4 — Named Pipe DACL SDDL y Instancia Única
+title: Investigación Fase 2.4 — Named Pipe DACL SDDL e Instancia Única
 type: research
 status: active
 parent: "[[docs/research/fase-2-4/INDICE]]"
