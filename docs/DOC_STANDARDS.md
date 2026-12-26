@@ -3,7 +3,7 @@ title: Estándares de Documentación AI-Ready
 type: reference
 status: active
 parent: "[[index]]"
-updated: 2026-12-20
+updated: 2026-12-26
 tags:
   - referencia
   - estandares
@@ -36,7 +36,7 @@ Padre: [[index|Índice]]
 
 - **Principio anti-maraña (*no hairball*):** el vault se organiza como un **árbol jerárquico + cadenas de hermanos** para que tanto humanos (en la Vista Gráfica) como agentes (leyendo frontmatter) sepan exactamente qué pertenece a dónde. Prohibido enlazar desde nodos hijos a `index`, `tablero.base`, `DOC_STANDARDS` o `skills-catalogo` si no son su `parent` directo; menciones históricas o informativas a archivos de otra rama van en backticks planos (p. ej. `` `docs/tablero.base` ``).
 - **Propiedades YAML de relación (crean aristas en el Grafo) vs. escalares (filtran en `tablero.base` sin crear aristas):**
-  - **Escalares:** `type` (`index` | `phase` | `feature` | `bug` | `session` | `adr` | `reference`), `phase` (número), `status` (`planned` | `in-progress` | `blocked` | `done` | `active`).
+  - **Escalares:** `type` (`index` | `phase` | `feature` | `bug` | `session` | `adr` | `reference` | `research`), `phase` (número), `status` (`planned` | `in-progress` | `blocked` | `done` | `active`).
   - **Relaciones (`"[[archivo]]"` entre comillas en YAML):**
     - `parent`: **1 único nodo padre** al que pertenece el archivo (todo nodo hijo; ausente en `index.md` y en hermanos encadenados que entran vía `prev`).
     - `prev` / `next`: encadenamiento de **nodos hermanos secuenciales** (`FeatureY` → `FeatureZ` → `FeatureG`, o `fase-1` → `fase-2`).
@@ -59,8 +59,10 @@ Padre: [[index|Índice]]
 | `docs/fases/*.md` | Checklists, decisiones y progreso propio de cada fase/feature | Duplicado de sesiones completas |
 | `docs/sesiones/*.md` | Registro atómico por sesión con `conversation_id`, commits y verificaciones | Reglas técnicas detalladas |
 | `docs/skills-catalogo.md` | Catálogo de plugins activos, skills globales, built-ins y opcionales | Reglas operativas de `AGENTS.md` |
-| `docs/tablero.base` | Vistas de Obsidian Bases sobre frontmatter (`Fases`, `Sesiones`, `Referencias y ADRs`) | Contenido duplicado |
+| `docs/tablero.base` | Vistas de Obsidian Bases sobre frontmatter (`Fases`, `Sesiones`, `Investigación Técnica`, `Referencias y ADRs`) | Contenido duplicado |
 | `docs/DOC_STANDARDS.md` | Principios AI-ready, lectura selectiva, mapa SSOT y plantilla ADR | Reglas de seguridad (`SECURITY_STANDARDS.md`) ni estilo de JSDoc (`GEMINI.md`) |
+| `docs/scout-log.md` | Índice anti-duplicados de bloqueantes técnicos investigados por el Scout diario | Notas extensas o resúmenes de sesiones de código |
+| `docs/research/*.md` *(bajo demanda)* | Notas técnicas cortas (`<= 350` palabras, `parent: "[[scout-log]]"`) sobre bloqueantes reales de la fase activa | Tutoriales básicos o archivos de código |
 | `docs/features/*.md` *(bajo demanda)* | Features y rodajas verticales (`parent` o `prev`/`next`, lista `## Hijos`) | Checklists globales de fase |
 | `docs/bugs/*.md` *(bajo demanda)* | Bugs asociados a su feature/fase (`parent: "[[feature-x]]"`) | Registros de sesión |
 | `docs/adr/NNNN-slug.md` *(bajo demanda)* | Contexto, decisión, alternativas y consecuencias de cambios irreversibles | Tareas pendientes o guías operativas mutables |

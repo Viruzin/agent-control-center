@@ -51,6 +51,18 @@ views:
       - property: file.name
         direction: DESC
   - type: table
+    name: Investigación Técnica
+    filters:
+      and:
+        - type == "research"
+    order:
+      - file.name
+      - status
+      - updated
+    sort:
+      - property: file.name
+        direction: DESC
+  - type: table
     name: Referencias y ADRs
     filters:
       or:
