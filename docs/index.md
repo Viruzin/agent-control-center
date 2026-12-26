@@ -38,7 +38,8 @@ tags:
 
 ## Sesiones Recientes
 
-- `docs/sesiones/2026-12-26-c2697011.md` — hija de Fase 2 (consultar todas en [[tablero.base|Tablero]] → vista *Sesiones*).
+- `docs/sesiones/2026-12-26-629f8a2e.md` — hija de Fase 2 (consultar todas en [[tablero.base|Tablero]] → vista *Sesiones*).
+- `docs/sesiones/2026-12-26-c2697011.md` — hija de Fase 2.
 - `docs/sesiones/2026-12-20-451398c6.md` — hija de Fase 1.
 
 ## Protocolo de lectura rápida

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core"]
+members = ["crates/core", "crates/adapters"]
 
 [workspace.package]
 version = "0.1.0"
@@ -17,6 +17,8 @@ tokio = { version = "1.55", features = ["rt", "sync"] }
 tokio-util = "0.7.20"
 getrandom = "0.4.4"
 tracing = "0.1.45"
+notify-debouncer-mini = "0.8"
+sysinfo = { version = "0.38", default-features = false, features = ["system"] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
