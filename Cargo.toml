@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/adapters"]
+members = ["crates/core", "crates/adapters", "crates/server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +19,14 @@ getrandom = "0.4.4"
 tracing = "0.1.45"
 notify-debouncer-mini = "0.8"
 sysinfo = { version = "0.38", default-features = false, features = ["system"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["limit", "timeout"] }
+rmcp = { version = "3.17", features = ["server", "macros", "transport-io", "schemars"] }
+schemars = "1.0"
+subtle = "2.6"
+zeroize = "1.9"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading", "Win32_System_Memory", "Win32_Storage_FileSystem"] }
 
 [workspace.lints.clippy]
 unwrap_used = "deny"
