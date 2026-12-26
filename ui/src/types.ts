@@ -23,6 +23,18 @@ export interface StepItem {
   status: StepStatus;
 }
 
+export interface TaskRecord {
+  summary: string;
+  started_at_ms: number;
+  completed_at_ms: number | null;
+  status: StepStatus;
+}
+
+export interface SubagentCount {
+  total: number;
+  completed: number;
+}
+
 export interface ToolActivity {
   tool_name: string;
   summary: string;
@@ -71,6 +83,7 @@ export interface AgentNode {
   current_url: string | null;
   blocked_reason: string | null;
   steps: StepItem[];
+  task_history?: TaskRecord[];
   action_count: number;
   current_tool: ToolActivity | null;
   token_usage: TokenUsage;
@@ -92,6 +105,9 @@ export interface Alert {
   created_at_ms: number;
   acknowledged: boolean;
   acknowledged_at_ms: number | null;
+  resolved?: boolean;
+  resolved_at_ms?: number | null;
+  resolution_reason?: string | null;
 }
 
 export interface CanvasNodeState {
@@ -120,6 +136,13 @@ export type EventKind =
   | { type: "token_usage_updated"; usage: TokenUsage }
   | { type: "quota_updated"; buckets: QuotaBucket[] }
   | { type: "alert_raised"; alert: Alert }
+  | {
+      type: "alert_resolved";
+      agent_id: string | null;
+      rule_id: string;
+      resolved_at_ms: number;
+      reason: string;
+    }
   | { type: "status_changed"; status: AgentStatus; reason: string | null }
   | { type: "log_line"; message: string };
 
@@ -153,6 +176,7 @@ export interface PollStateSnapshot {
   events: NormalizedEvent[];
   last_seq: number;
   agents: AgentNode[];
+  subagent_counts?: Record<string, SubagentCount>;
   alerts: Alert[];
   canvas_nodes: CanvasNodeState[];
   quotas: QuotaBucket[];
@@ -167,6 +191,8 @@ export type ConnectionStatus = "connecting" | "connected" | "reconnecting" | "lo
 
 export interface DashboardState {
   agents: AgentNode[];
+  subagentCounts: Record<string, SubagentCount>;
+  subagentsByParent: Record<string, AgentNode[]>;
   alerts: Alert[];
   canvasNodes: Record<string, CanvasNodeState>;
   quotas: QuotaBucket[];

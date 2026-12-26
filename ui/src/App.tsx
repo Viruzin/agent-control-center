@@ -39,6 +39,8 @@ export function App() {
   const [busyAlertId, setBusyAlertId] = useState<string | null>(null);
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [loadingTimeline, setLoadingTimeline] = useState(false);
+  const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
+  const [loadingSubagentsFor, setLoadingSubagentsFor] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [compact, setCompact] = useState(
@@ -152,12 +154,55 @@ export function App() {
 
   const selectedAgent = useMemo(() => {
     if (!selectedAgentId) return null;
+    const fromSubagents = Object.values(state.subagentsByParent).flat();
     return (
       state.agents.find((a) => a.id === selectedAgentId) ??
+      fromSubagents.find((a) => a.id === selectedAgentId) ??
       state.history.find((a) => a.id === selectedAgentId) ??
       null
     );
-  }, [selectedAgentId, state.agents, state.history]);
+  }, [selectedAgentId, state.agents, state.history, state.subagentsByParent]);
+
+  const selectedSubagents = useMemo(() => {
+    if (!selectedAgent) return [];
+    const byId = new Map<string, AgentNode>();
+    for (const child of state.subagentsByParent[selectedAgent.id] ?? []) {
+      byId.set(child.id, child);
+    }
+    for (const agent of state.agents) {
+      if (agent.parent_id === selectedAgent.id) {
+        byId.set(agent.id, agent);
+      }
+    }
+    return Array.from(byId.values()).sort(
+      (a, b) => b.updated_at_ms - a.updated_at_ms || a.id.localeCompare(b.id),
+    );
+  }, [selectedAgent, state.agents, state.subagentsByParent]);
+
+  async function fetchAndCacheSubagents(parentId: string): Promise<void> {
+    const transport = transportRef.current;
+    if (!transport) return;
+    setLoadingSubagentsFor(parentId);
+    try {
+      const items = await transport.fetchSubagents(parentId);
+      setState((prev) => ({
+        ...prev,
+        subagentsByParent: { ...prev.subagentsByParent, [parentId]: items },
+      }));
+    } catch (err) {
+      showToast("error", err instanceof Error ? err.message : "No se pudieron cargar subagentes");
+    } finally {
+      setLoadingSubagentsFor((cur) => (cur === parentId ? null : cur));
+    }
+  }
+
+  async function handleToggleSubagents(parentId: string): Promise<void> {
+    const nextExpanded = !expandedParents[parentId];
+    setExpandedParents((prev) => ({ ...prev, [parentId]: nextExpanded }));
+    if (nextExpanded) {
+      await fetchAndCacheSubagents(parentId);
+    }
+  }
 
   async function handleInspect(agent: AgentNode): Promise<void> {
     setSelectedAgentId(agent.id);
@@ -174,6 +219,9 @@ export function App() {
       // Keep buffered events if timeline fetch fails
     } finally {
       setLoadingTimeline(false);
+    }
+    if (!agent.parent_id) {
+      void fetchAndCacheSubagents(agent.id);
     }
   }
 
@@ -336,6 +384,10 @@ export function App() {
           activeTab === "canvas" && (
             <CanvasView
               agents={state.agents}
+              subagentCounts={state.subagentCounts}
+              subagentsByParent={state.subagentsByParent}
+              expandedParents={expandedParents}
+              loadingSubagentsFor={loadingSubagentsFor}
               alerts={state.alerts}
               canvasNodes={state.canvasNodes}
               nowMs={nowMs}
@@ -344,6 +396,7 @@ export function App() {
               onInspect={(agent) => void handleInspect(agent)}
               onRequestStop={(agent) => setStopTarget(agent)}
               onUpdateLayout={(nodes) => void handleUpdateLayout(nodes)}
+              onToggleSubagents={(parentId) => void handleToggleSubagents(parentId)}
               onOpenExternal={(url) => void transportRef.current?.openExternalUrl(url)}
               onOpenHistory={() => setActiveTab("history")}
             />
@@ -377,10 +430,12 @@ export function App() {
 
       <DetailDrawer
         agent={selectedAgent}
+        subagents={selectedSubagents}
         timeline={selectedAgent ? (state.timelines[selectedAgent.id] ?? []) : []}
         nowMs={nowMs}
         loadingTimeline={loadingTimeline}
         onClose={() => setSelectedAgentId(null)}
+        onInspectSubagent={(sub) => void handleInspect(sub)}
         onRequestStop={(agent) => setStopTarget(agent)}
         onOpenExternal={(url) => void transportRef.current?.openExternalUrl(url)}
       />

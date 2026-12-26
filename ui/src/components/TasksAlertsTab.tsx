@@ -1,4 +1,6 @@
+import { useState } from "preact/hooks";
 import { formatTimestamp, severityLabel } from "../format.js";
+import { isOpenAlert } from "../state.js";
 import type { Alert, AllowedTaskSummary, AuditEntry } from "../types.js";
 
 interface TasksAlertsTabProps {
@@ -22,6 +24,11 @@ export function TasksAlertsTab({
   onAckAlert,
   onRefreshAudit,
 }: TasksAlertsTabProps) {
+  const [alertView, setAlertView] = useState<"pending" | "resolved">("pending");
+  const pendingAlerts = alerts.filter(isOpenAlert);
+  const resolvedAlerts = alerts.filter((a) => !isOpenAlert(a));
+  const displayedAlerts = alertView === "pending" ? pendingAlerts : resolvedAlerts;
+
   return (
     <section class="panel-page tasks-grid" aria-label="Tareas autorizadas, alertas y auditoría">
       <div class="panel-section">
@@ -61,16 +68,40 @@ export function TasksAlertsTab({
 
       <div class="panel-section">
         <div class="panel-toolbar">
-          <h2>Bandeja de Alertas ({alerts.filter((a) => !a.acknowledged).length} pendientes)</h2>
+          <h2>Bandeja de Alertas</h2>
+          <div class="alert-filter-tabs" role="tablist" aria-label="Filtrar alertas">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={alertView === "pending"}
+              class={`btn btn-xs ${alertView === "pending" ? "btn-primary" : "btn-ghost"}`}
+              onClick={() => setAlertView("pending")}
+            >
+              Pendientes ({pendingAlerts.length})
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={alertView === "resolved"}
+              class={`btn btn-xs ${alertView === "resolved" ? "btn-secondary" : "btn-ghost"}`}
+              onClick={() => setAlertView("resolved")}
+            >
+              Resueltas / Reconocidas ({resolvedAlerts.length})
+            </button>
+          </div>
         </div>
-        {alerts.length === 0 ? (
-          <div class="empty-state">Sin alertas registradas por el verificador.</div>
+        {displayedAlerts.length === 0 ? (
+          <div class="empty-state">
+            {alertView === "pending"
+              ? "Sin alertas pendientes."
+              : "Todavía no hay alertas resueltas o reconocidas."}
+          </div>
         ) : (
           <div class="alert-list">
-            {alerts.map((alert) => (
+            {displayedAlerts.map((alert) => (
               <article
                 key={alert.id}
-                class={`alert-item sev-${alert.severity} ${alert.acknowledged ? "is-acked" : ""}`}
+                class={`alert-item sev-${alert.severity} ${!isOpenAlert(alert) ? "is-acked" : ""}`}
               >
                 <div class="alert-item-head">
                   <span class={`sev-pill sev-${alert.severity}`}>
@@ -80,13 +111,26 @@ export function TasksAlertsTab({
                   <span class="mono muted">{formatTimestamp(alert.created_at_ms)}</span>
                 </div>
                 <p class="alert-detail">{alert.detail}</p>
+                {alert.resolved && alert.resolution_reason && (
+                  <p class="alert-resolution-note">
+                    {alert.resolution_reason}
+                    {alert.resolved_at_ms ? ` · ${formatTimestamp(alert.resolved_at_ms)}` : ""}
+                  </p>
+                )}
                 <div class="alert-item-foot">
                   <span class="mono muted">
                     Regla: {alert.rule_id}
                     {alert.agent_id ? ` · Agente: ${alert.agent_id}` : ""}
                   </span>
-                  {alert.acknowledged ? (
-                    <span class="acked-label">Reconocida</span>
+                  {alert.resolved ? (
+                    <span class="resolved-label">Resuelto automáticamente</span>
+                  ) : alert.acknowledged ? (
+                    <span class="acked-label">
+                      Reconocida manualmente
+                      {alert.acknowledged_at_ms
+                        ? ` · ${formatTimestamp(alert.acknowledged_at_ms)}`
+                        : ""}
+                    </span>
                   ) : (
                     <button
                       type="button"

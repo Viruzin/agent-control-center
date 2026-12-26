@@ -97,6 +97,7 @@ export function HistoryTab({
                       <div class="cell-sub mono">{agent.id}</div>
                     </td>
                     <td>
+                      <span class="role-badge">{agent.parent_id ? "Subagente" : "Principal"}</span>{" "}
                       <span class="role-badge">{roleLabel(agent.role)}</span>{" "}
                       <span class={`status-pill status-${agent.status}`}>
                         {statusLabel(agent.status)}

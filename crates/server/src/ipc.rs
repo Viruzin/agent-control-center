@@ -130,6 +130,11 @@ pub enum IpcOp {
         /// Maximum events to return.
         limit: usize,
     },
+    /// Lists child subagents (active and completed) belonging to `parent_id`.
+    GetSubagents {
+        /// Parent agent identifier.
+        parent_id: String,
+    },
     /// Lists persisted alerts.
     GetAlerts {
         /// If true, only return unacknowledged alerts.

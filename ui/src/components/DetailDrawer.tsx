@@ -12,10 +12,12 @@ import type { AgentNode, NormalizedEvent } from "../types.js";
 
 interface DetailDrawerProps {
   agent: AgentNode | null;
+  subagents: AgentNode[];
   timeline: NormalizedEvent[];
   nowMs: number;
   loadingTimeline: boolean;
   onClose: () => void;
+  onInspectSubagent: (subagent: AgentNode) => void;
   onRequestStop: (agent: AgentNode) => void;
   onOpenExternal: (url: string) => void;
 }
@@ -34,6 +36,8 @@ function formatEventSummary(ev: NormalizedEvent): string {
       return `Cuota actualizada (${ev.kind.buckets.length} buckets)`;
     case "alert_raised":
       return `Alerta [${ev.kind.alert.severity}]: ${ev.kind.alert.title}`;
+    case "alert_resolved":
+      return `Resuelto [${ev.kind.rule_id}]: ${ev.kind.reason}`;
     case "status_changed":
       return `Transición -> ${statusLabel(ev.kind.status)}${ev.kind.reason ? ` (${ev.kind.reason})` : ""}`;
     case "log_line":
@@ -43,10 +47,12 @@ function formatEventSummary(ev: NormalizedEvent): string {
 
 export function DetailDrawer({
   agent,
+  subagents,
   timeline,
   nowMs,
   loadingTimeline,
   onClose,
+  onInspectSubagent,
   onRequestStop,
   onOpenExternal,
 }: DetailDrawerProps) {
@@ -161,6 +167,78 @@ export function DetailDrawer({
               </a>
             )}
           </div>
+        </div>
+      )}
+
+      <div class="drawer-section">
+        <h3>
+          Tareas actuales y realizadas (
+          {agent.task_history && agent.task_history.length > 0
+            ? agent.task_history.length
+            : agent.current_task
+              ? 1
+              : 0}
+          )
+        </h3>
+        {agent.task_history && agent.task_history.length > 0 ? (
+          <ul class="task-history-list">
+            {agent.task_history
+              .slice()
+              .reverse()
+              .map((task, idx) => (
+                <li key={`${idx}-${task.started_at_ms}`} class={`step-item step-${task.status}`}>
+                  <span class="mono">{stepStatusSymbol(task.status)}</span>
+                  <div class="task-history-body">
+                    <span>{task.summary}</span>
+                    <span class="mono muted task-history-ts">
+                      {formatTimestamp(task.started_at_ms)}
+                      {task.completed_at_ms ? ` -> ${formatTimestamp(task.completed_at_ms)}` : " · en curso"}
+                    </span>
+                  </div>
+                </li>
+              ))}
+          </ul>
+        ) : agent.current_task ? (
+          <ul class="task-history-list">
+            <li class="step-item step-in_progress">
+              <span class="mono">{stepStatusSymbol(agent.status === "completed" ? "done" : "in_progress")}</span>
+              <span>{agent.current_task}</span>
+            </li>
+          </ul>
+        ) : (
+          <p class="muted">Sin tareas registradas todavía.</p>
+        )}
+      </div>
+
+      {(!agent.parent_id || subagents.length > 0) && (
+        <div class="drawer-section">
+          <h3>Subagentes ({subagents.length})</h3>
+          {subagents.length === 0 ? (
+            <p class="muted">Sin subagentes asociados.</p>
+          ) : (
+            <ul class="drawer-subagents-list">
+              {subagents.map((sub) => (
+                <li key={sub.id} class="drawer-subagent-item">
+                  <div class="sidebar-item-info">
+                    <span class={`status-dot dot-${sub.status}`} aria-hidden="true" />
+                    <div class="sidebar-item-text">
+                      <span class="sidebar-name">{sub.name}</span>
+                      <span class="sidebar-sub">
+                        {roleLabel(sub.role)} · {statusLabel(sub.status)}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-xs"
+                    onClick={() => onInspectSubagent(sub)}
+                  >
+                    Inspeccionar
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 

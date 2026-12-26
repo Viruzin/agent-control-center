@@ -1,11 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { roleLabel, statusLabel } from "../format.js";
-import { computeAutoLayout, isDashboardActiveAgent, isVisibleOnCanvas } from "../state.js";
-import type { AgentNode, Alert, CanvasNodeState } from "../types.js";
+import {
+  computeAutoLayout,
+  isOpenAlert,
+  isRootSidebarAgent,
+  isTerminalStatus,
+  isVisibleOnCanvas,
+} from "../state.js";
+import type { AgentNode, Alert, CanvasNodeState, SubagentCount } from "../types.js";
 import { AgentCard } from "./AgentCard.js";
 
 interface CanvasViewProps {
   agents: AgentNode[];
+  subagentCounts: Record<string, SubagentCount>;
+  subagentsByParent: Record<string, AgentNode[]>;
+  expandedParents: Record<string, boolean>;
+  loadingSubagentsFor: string | null;
   alerts: Alert[];
   canvasNodes: Record<string, CanvasNodeState>;
   nowMs: number;
@@ -14,6 +24,7 @@ interface CanvasViewProps {
   onInspect: (agent: AgentNode) => void;
   onRequestStop: (agent: AgentNode) => void;
   onUpdateLayout: (nodes: CanvasNodeState[]) => void;
+  onToggleSubagents: (parentId: string) => void;
   onOpenExternal: (url: string) => void;
   onOpenHistory?: () => void;
 }
@@ -26,11 +37,15 @@ interface ViewBox {
 }
 
 const CARD_W = 296;
-const CARD_H = 228;
+const CARD_H = 180;
 const DEFAULT_VB: ViewBox = { x: 0, y: 0, w: 1200, h: 720 };
 
 export function CanvasView({
   agents,
+  subagentCounts,
+  subagentsByParent,
+  expandedParents,
+  loadingSubagentsFor,
   alerts,
   canvasNodes,
   nowMs,
@@ -39,7 +54,8 @@ export function CanvasView({
   onInspect,
   onRequestStop,
   onUpdateLayout,
-  onOpenExternal,
+  onToggleSubagents,
+  onOpenExternal: _onOpenExternal,
   onOpenHistory,
 }: CanvasViewProps) {
   const stageRef = useRef<HTMLDivElement>(null);
@@ -77,20 +93,51 @@ export function CanvasView({
   const unackedAgentIds = useMemo(() => {
     const set = new Set<string>();
     for (const alert of alerts) {
-      if (!alert.acknowledged && alert.agent_id) {
+      if (isOpenAlert(alert) && alert.agent_id) {
         set.add(alert.agent_id);
       }
     }
     return set;
   }, [alerts]);
 
-  const visibleAgents = useMemo(
-    () =>
-      agents.filter((agent) =>
-        isVisibleOnCanvas(agent, canvasNodes[agent.id], unackedAgentIds, nowMs),
-      ),
-    [agents, canvasNodes, unackedAgentIds, nowMs],
-  );
+  const visibleAgents = useMemo(() => {
+    const byId = new Map<string, AgentNode>();
+    const visibleRootIds = new Set<string>();
+
+    for (const agent of agents) {
+      if (!agent.parent_id && isVisibleOnCanvas(agent, canvasNodes[agent.id], unackedAgentIds, nowMs)) {
+        byId.set(agent.id, agent);
+        visibleRootIds.add(agent.id);
+      }
+    }
+    // Always display active/non-terminal subagents connected to their visible parent root.
+    for (const agent of agents) {
+      if (
+        agent.parent_id &&
+        visibleRootIds.has(agent.parent_id) &&
+        !isTerminalStatus(agent.status) &&
+        !canvasNodes[agent.id]?.hidden
+      ) {
+        byId.set(agent.id, agent);
+      } else if (
+        agent.parent_id &&
+        !visibleRootIds.has(agent.parent_id) &&
+        isVisibleOnCanvas(agent, canvasNodes[agent.id], unackedAgentIds, nowMs)
+      ) {
+        byId.set(agent.id, agent);
+      }
+    }
+    // When a parent root is expanded, also include its fetched completed subagents.
+    for (const rootId of visibleRootIds) {
+      if (!expandedParents[rootId]) continue;
+      for (const child of subagentsByParent[rootId] ?? []) {
+        if (!canvasNodes[child.id]?.hidden && !byId.has(child.id)) {
+          byId.set(child.id, child);
+        }
+      }
+    }
+    return Array.from(byId.values());
+  }, [agents, canvasNodes, unackedAgentIds, nowMs, expandedParents, subagentsByParent]);
 
   const autoPositions = useMemo(() => computeAutoLayout(visibleAgents), [visibleAgents]);
 
@@ -156,7 +203,7 @@ export function CanvasView({
       }
     };
     return agents
-      .filter((a) => isDashboardActiveAgent(a, canvasNodes[a.id], unackedAgentIds))
+      .filter((a) => isRootSidebarAgent(a, canvasNodes[a.id], unackedAgentIds))
       .sort(
         (a, b) =>
           rank(a.status) - rank(b.status) ||
@@ -164,6 +211,16 @@ export function CanvasView({
           a.id.localeCompare(b.id),
       );
   }, [agents, canvasNodes, unackedAgentIds]);
+
+  const activeSubagentsByParent = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const agent of agents) {
+      if (agent.parent_id && !isTerminalStatus(agent.status)) {
+        counts[agent.parent_id] = (counts[agent.parent_id] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [agents]);
 
   const filteredSidebarAgents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -396,10 +453,14 @@ export function CanvasView({
                   selected={selectedAgentId === agent.id}
                   compact
                   depth={depth}
+                  activeSubagentsCount={activeSubagentsByParent[agent.id] ?? 0}
+                  completedSubagentsCount={subagentCounts[agent.id]?.completed ?? 0}
+                  subagentsExpanded={Boolean(expandedParents[agent.id])}
+                  loadingSubagents={loadingSubagentsFor === agent.id}
+                  onToggleSubagents={onToggleSubagents}
                   onInspect={onInspect}
                   onRequestStop={onRequestStop}
                   onTogglePin={togglePin}
-                  onOpenExternal={onOpenExternal}
                 />
               ))}
           </div>
@@ -447,12 +508,12 @@ export function CanvasView({
             )}
           </div>
           <p class="hygiene-note">
-            Solo agentes activos y fijados. Conversaciones y tareas completadas se archivan en
-            Historial.
+            Solo agentes principales. Sus subagentes aparecen unidos al abrirlos en la cuadrícula.
           </p>
           <ul class="sidebar-list">
             {filteredSidebarAgents.map((agent) => {
               const isVisible = visibleIds.has(agent.id);
+              const subTotal = subagentCounts[agent.id]?.total ?? 0;
               return (
                 <li key={agent.id} class="sidebar-item">
                   <div class="sidebar-item-info">
@@ -461,6 +522,7 @@ export function CanvasView({
                       <span class="sidebar-name">{agent.name}</span>
                       <span class="sidebar-sub">
                         {roleLabel(agent.role)} · {statusLabel(agent.status)}
+                        {subTotal > 0 ? ` · ${subTotal} sub` : ""}
                       </span>
                     </div>
                   </div>
@@ -562,6 +624,10 @@ export function CanvasView({
               pinned={Boolean(canvasNodes[agent.id]?.pinned)}
               nowMs={nowMs}
               selected={selectedAgentId === agent.id}
+              activeSubagentsCount={activeSubagentsByParent[agent.id] ?? 0}
+              completedSubagentsCount={subagentCounts[agent.id]?.completed ?? 0}
+              subagentsExpanded={Boolean(expandedParents[agent.id])}
+              loadingSubagents={loadingSubagentsFor === agent.id}
               position={resolvedPositions[agent.id]}
               onDragStart={(agentId, clientX, clientY) => {
                 const startPos = resolvedPositions[agentId] ?? { x: 80, y: 60 };
@@ -575,10 +641,10 @@ export function CanvasView({
                   moved: false,
                 };
               }}
+              onToggleSubagents={onToggleSubagents}
               onInspect={onInspect}
               onRequestStop={onRequestStop}
               onTogglePin={togglePin}
-              onOpenExternal={onOpenExternal}
             />
           ))}
         </div>

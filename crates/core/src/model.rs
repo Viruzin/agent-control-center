@@ -81,6 +81,28 @@ pub struct StepItem {
     pub status: StepStatus,
 }
 
+/// Chronological task entry requested or performed by an agent or subagent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskRecord {
+    /// Sanitized task description.
+    pub summary: String,
+    /// Timestamp in milliseconds since Unix epoch when the task started.
+    pub started_at_ms: i64,
+    /// Optional completion timestamp in milliseconds since Unix epoch.
+    pub completed_at_ms: Option<i64>,
+    /// Lifecycle status of the task entry.
+    pub status: StepStatus,
+}
+
+/// Aggregate counts of child subagents linked to a parent agent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubagentCounts {
+    /// Total child subagents (active + completed).
+    pub total: usize,
+    /// Child subagents in terminal state (`completed` or `stopped`).
+    pub completed: usize,
+}
+
 /// Active or recent tool invocation associated with an agent.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolActivity {
@@ -175,6 +197,9 @@ pub struct AgentNode {
     pub blocked_reason: Option<String>,
     /// Reported checklist items (empty when the agent does not call `update_steps`).
     pub steps: Vec<StepItem>,
+    /// Chronological list of tasks requested or performed by this agent.
+    #[serde(default)]
+    pub task_history: Vec<TaskRecord>,
     /// Real observed action count used as fallback progress metric.
     pub action_count: u64,
     /// Currently active tool invocation, if any.
@@ -224,6 +249,15 @@ pub struct Alert {
     pub acknowledged: bool,
     /// Acknowledgement timestamp in milliseconds since Unix epoch, if acknowledged.
     pub acknowledged_at_ms: Option<i64>,
+    /// Whether the underlying issue was resolved automatically or cleared by the verifier.
+    #[serde(default)]
+    pub resolved: bool,
+    /// Resolution timestamp in milliseconds since Unix epoch, if resolved.
+    #[serde(default)]
+    pub resolved_at_ms: Option<i64>,
+    /// Short sanitized reason describing why the alert was resolved.
+    #[serde(default)]
+    pub resolution_reason: Option<String>,
 }
 
 /// Persisted canvas layout preferences for an individual agent card.
@@ -295,6 +329,17 @@ pub enum EventKind {
     AlertRaised {
         /// Sanitized alert payload.
         alert: Alert,
+    },
+    /// Automatic resolution of open alerts matching `(agent_id, rule_id)`.
+    AlertResolved {
+        /// Related agent identifier, if scoped to a specific agent.
+        agent_id: Option<String>,
+        /// Rule identifier whose open alerts were resolved.
+        rule_id: String,
+        /// Resolution timestamp in milliseconds since Unix epoch.
+        resolved_at_ms: i64,
+        /// Short sanitized reason describing why the issue is resolved.
+        reason: String,
     },
     /// Lifecycle status transition.
     StatusChanged {
@@ -408,6 +453,7 @@ mod tests {
                     status: StepStatus::InProgress,
                 },
             ],
+            task_history: Vec::new(),
             action_count: 12,
             current_tool: Some(ToolActivity {
                 tool_name: "read_file".to_owned(),
@@ -475,6 +521,9 @@ mod tests {
             created_at_ms: 1_766_700_010_000,
             acknowledged: false,
             acknowledged_at_ms: None,
+            resolved: false,
+            resolved_at_ms: None,
+            resolution_reason: None,
         };
         let decoded_alert: Alert = serde_json::from_str(&serde_json::to_string(&alert)?)?;
         assert_eq!(decoded_alert, alert);

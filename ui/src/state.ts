@@ -1,6 +1,7 @@
 import type {
   AgentNode,
   AgentStatus,
+  Alert,
   CanvasNodeState,
   DashboardState,
   NormalizedEvent,
@@ -13,6 +14,8 @@ const MAX_STORED_EVENTS = 250;
 export function createInitialDashboardState(): DashboardState {
   return {
     agents: [],
+    subagentCounts: {},
+    subagentsByParent: {},
     alerts: [],
     canvasNodes: {},
     quotas: [],
@@ -24,6 +27,10 @@ export function createInitialDashboardState(): DashboardState {
     auditLog: [],
     timelines: {},
   };
+}
+
+export function isOpenAlert(alert: Alert): boolean {
+  return !alert.acknowledged && !alert.resolved;
 }
 
 export function applySnapshot(prev: DashboardState, snap: PollStateSnapshot): DashboardState {
@@ -40,6 +47,7 @@ export function applySnapshot(prev: DashboardState, snap: PollStateSnapshot): Da
   return {
     ...prev,
     agents: snap.agents,
+    subagentCounts: snap.subagent_counts ?? prev.subagentCounts,
     alerts: snap.alerts,
     canvasNodes: canvasMap,
     quotas: snap.quotas,
@@ -103,6 +111,24 @@ export function applyIncrementalEvent(prev: DashboardState, ev: NormalizedEvent)
       const incoming = ev.kind.alert;
       const filtered = prev.alerts.filter((a) => a.id !== incoming.id);
       alerts = [incoming, ...filtered].slice(0, 200);
+      break;
+    }
+    case "alert_resolved": {
+      const { agent_id: targetAgent, rule_id: targetRule, resolved_at_ms, reason } = ev.kind;
+      alerts = prev.alerts.map((alert) => {
+        const matchesAgent = targetAgent === null || alert.agent_id === targetAgent;
+        if (matchesAgent && alert.rule_id === targetRule && isOpenAlert(alert)) {
+          return {
+            ...alert,
+            resolved: true,
+            resolved_at_ms,
+            resolution_reason: reason,
+            acknowledged: true,
+            acknowledged_at_ms: alert.acknowledged_at_ms ?? resolved_at_ms,
+          };
+        }
+        return alert;
+      });
       break;
     }
     case "status_changed": {
@@ -196,6 +222,18 @@ export function isDashboardActiveAgent(
 }
 
 /**
+ * Left sidebar rule: strictly root/principal agents (`!agent.parent_id`) that are active,
+ * explicitly pinned, or carry an open alert. Subagents are shown linked to their parent on the grid.
+ */
+export function isRootSidebarAgent(
+  agent: AgentNode,
+  layout: CanvasNodeState | undefined,
+  unackedAgentIds: ReadonlySet<string>,
+): boolean {
+  return !agent.parent_id && isDashboardActiveAgent(agent, layout, unackedAgentIds);
+}
+
+/**
  * Canvas visibility rule:
  * - Always hidden if user explicitly hid the card (`layout?.hidden === true`).
  * - Always visible if pinned (`layout?.pinned === true`).
@@ -233,7 +271,7 @@ export function computeAutoLayout(agents: AgentNode[]): Record<string, { x: numb
 
   const positions: Record<string, { x: number; y: number }> = {};
   const COL_W = 340;
-  const ROW_H = 260;
+  const ROW_H = 220;
   const GRID_COLS = 3;
   let nextLeafRow = 0;
 

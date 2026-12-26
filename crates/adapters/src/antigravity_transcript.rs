@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use acc_core::model::{
     AgentNode, AgentRole, AgentStatus, EventKind, NormalizedEvent, ProviderKind, StepItem,
-    StepStatus, TokenUsage, ToolActivity, is_safe_http_url,
+    StepStatus, TaskRecord, TokenUsage, ToolActivity, is_safe_http_url,
 };
 use acc_core::policy::{Clock, SystemClock};
 use acc_core::scrub::SecretScrubber;
@@ -392,6 +392,8 @@ pub struct TranscriptConversationState {
     pub blocked_reason: Option<String>,
     /// Latest reported checklist steps.
     pub steps: Vec<StepItem>,
+    /// Chronological history of substantive tasks requested/performed.
+    pub task_history: Vec<TaskRecord>,
     /// Timestamp when the conversation transitioned to `Completed`/`Stopped`.
     pub completed_at_ms: Option<i64>,
     /// Guards against re-emitting `Completed` on every periodic rescan.
@@ -420,6 +422,7 @@ impl Default for TranscriptConversationState {
             current_tool: None,
             blocked_reason: None,
             steps: Vec::new(),
+            task_history: Vec::new(),
             completed_at_ms: None,
             completed_emitted: false,
             parent_id: None,
@@ -456,6 +459,7 @@ impl TranscriptConversationState {
             current_url: self.current_url.clone(),
             blocked_reason: self.blocked_reason.clone(),
             steps: self.steps.clone(),
+            task_history: self.task_history.clone(),
             action_count: self.action_count,
             current_tool: self.current_tool.clone(),
             token_usage: self.token_usage,
@@ -557,6 +561,7 @@ pub fn parse_transcript_line(
             let should_replace = state.current_task.is_none() || summary.chars().count() >= 16;
             if should_replace && state.current_task.as_deref() != Some(summary.as_str()) {
                 state.current_task = Some(summary.clone());
+                record_task(&mut state.task_history, summary.clone(), ts_ms);
                 task_updated = true;
             }
             out.push(make_event(
@@ -762,6 +767,7 @@ pub fn parse_transcript_line(
                 current_url: None,
                 blocked_reason: None,
                 steps: Vec::new(),
+                task_history: Vec::new(),
                 action_count: 0,
                 current_tool: None,
                 token_usage: TokenUsage::default(),
@@ -1133,6 +1139,7 @@ impl AntigravityTranscriptAdapter {
                     conv_state.completed_at_ms = Some(conv_state.last_activity_ms);
                     conv_state.completed_emitted = true;
                     conv_state.blocked_reason = None;
+                    complete_open_tasks(&mut conv_state.task_history, conv_state.last_activity_ms);
                 }
                 let node = conv_state.to_node(conv_id, now_ms);
                 let ts_ms = node.updated_at_ms;
@@ -1160,6 +1167,7 @@ impl AntigravityTranscriptAdapter {
                 conv_state.completed_at_ms = Some(conv_state.last_activity_ms);
                 conv_state.completed_emitted = true;
                 conv_state.blocked_reason = None;
+                complete_open_tasks(&mut conv_state.task_history, conv_state.last_activity_ms);
                 events.push(make_event(
                     &format!("ag:{conv_id}"),
                     conv_state.last_activity_ms,
@@ -1210,6 +1218,7 @@ impl AntigravityTranscriptAdapter {
                     current_url: None,
                     blocked_reason: None,
                     steps: Vec::new(),
+                    task_history: Vec::new(),
                     action_count: 0,
                     current_tool: None,
                     token_usage: TokenUsage::default(),
@@ -1317,6 +1326,29 @@ impl AgentSourceAdapter for AntigravityTranscriptAdapter {
                 }
             }
         })
+    }
+}
+
+fn record_task(tasks: &mut Vec<TaskRecord>, summary: String, ts_ms: i64) {
+    complete_open_tasks(tasks, ts_ms);
+    tasks.push(TaskRecord {
+        summary,
+        started_at_ms: ts_ms,
+        completed_at_ms: None,
+        status: StepStatus::InProgress,
+    });
+    if tasks.len() > 30 {
+        let drain = tasks.len().saturating_sub(30);
+        let _ = tasks.drain(..drain);
+    }
+}
+
+fn complete_open_tasks(tasks: &mut [TaskRecord], completed_at_ms: i64) {
+    for task in tasks {
+        if task.status == StepStatus::InProgress {
+            task.status = StepStatus::Done;
+            task.completed_at_ms = Some(completed_at_ms);
+        }
     }
 }
 
@@ -1572,6 +1604,21 @@ mod tests {
         assert_eq!(
             state.current_task.as_deref(),
             Some("Separate active agents from history archive")
+        );
+        assert_eq!(state.task_history.len(), 2);
+        assert_eq!(state.task_history[0].status, StepStatus::Done);
+        assert_eq!(
+            state.task_history[0].completed_at_ms,
+            Some(1_798_279_320_000)
+        );
+        assert_eq!(state.task_history[1].status, StepStatus::InProgress);
+        assert!(state.task_history[1].completed_at_ms.is_none());
+
+        complete_open_tasks(&mut state.task_history, 1_798_279_400_000);
+        assert_eq!(state.task_history[1].status, StepStatus::Done);
+        assert_eq!(
+            state.task_history[1].completed_at_ms,
+            Some(1_798_279_400_000)
         );
         Ok(())
     }

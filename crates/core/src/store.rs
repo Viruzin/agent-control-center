@@ -16,12 +16,12 @@ use tracing::warn;
 
 use crate::model::{
     AgentNode, AgentRole, AgentStatus, Alert, AuditEntry, CanvasNodeState, EventKind,
-    NormalizedEvent, ProviderKind, QuotaBucket,
+    NormalizedEvent, ProviderKind, QuotaBucket, StepStatus, SubagentCounts,
 };
 use crate::scrub::SecretScrubber;
 
 /// Current SQLite schema revision tracked via `PRAGMA user_version`.
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 
 /// Maximum consecutive `InsertEvent` commands coalesced into one `BEGIN IMMEDIATE` transaction.
 const MAX_EVENT_BATCH_SIZE: usize = 64;
@@ -161,6 +161,7 @@ impl Registry {
                     match status {
                         AgentStatus::Completed | AgentStatus::Stopped => {
                             node.completed_at_ms = Some(event.timestamp_ms);
+                            mark_open_tasks_done(&mut node.task_history, event.timestamp_ms);
                         }
                         AgentStatus::Active => {
                             node.completed_at_ms = None;
@@ -197,7 +198,9 @@ impl Registry {
                     node.updated_at_ms = node.updated_at_ms.max(event.timestamp_ms);
                 }
             }
-            EventKind::AlertRaised { .. } | EventKind::LogLine { .. } => {}
+            EventKind::AlertRaised { .. }
+            | EventKind::AlertResolved { .. }
+            | EventKind::LogLine { .. } => {}
         }
 
         let ring = self
@@ -253,6 +256,13 @@ fn merge_agent_node(existing: &mut AgentNode, incoming: &AgentNode) {
     if !incoming.steps.is_empty() {
         existing.steps = incoming.steps.clone();
     }
+    if !incoming.task_history.is_empty()
+        && (existing.task_history.is_empty()
+            || incoming.task_history.len() >= existing.task_history.len())
+    {
+        let start = incoming.task_history.len().saturating_sub(30);
+        existing.task_history = incoming.task_history[start..].to_vec();
+    }
     existing.action_count = existing.action_count.max(incoming.action_count);
     if incoming.current_tool.is_some() {
         existing.current_tool = incoming.current_tool.clone();
@@ -288,6 +298,9 @@ fn merge_agent_node(existing: &mut AgentNode, incoming: &AgentNode) {
                 .completed_at_ms
                 .or(existing.completed_at_ms)
                 .or(Some(incoming.updated_at_ms));
+            if let Some(done_at) = existing.completed_at_ms {
+                mark_open_tasks_done(&mut existing.task_history, done_at);
+            }
         }
         AgentStatus::Active => {
             existing.completed_at_ms = None;
@@ -296,6 +309,15 @@ fn merge_agent_node(existing: &mut AgentNode, incoming: &AgentNode) {
         | AgentStatus::BlockedAuth
         | AgentStatus::OpenQuestion
         | AgentStatus::Error => {}
+    }
+}
+
+fn mark_open_tasks_done(tasks: &mut [crate::model::TaskRecord], completed_at_ms: i64) {
+    for task in tasks {
+        if task.status == StepStatus::InProgress {
+            task.status = StepStatus::Done;
+            task.completed_at_ms = Some(completed_at_ms);
+        }
     }
 }
 
@@ -326,7 +348,18 @@ enum DbCommand {
         agent_id: String,
         rule_id: String,
         resolved_at_ms: i64,
+        reason: String,
         reply: oneshot::Sender<Result<usize, StoreError>>,
+    },
+    ResolveOrphanedAlerts {
+        now_ms: i64,
+        reason: String,
+        reply: oneshot::Sender<Result<usize, StoreError>>,
+    },
+    PruneAllProcessMonitorSessions {
+        now_ms: i64,
+        reason: String,
+        reply: oneshot::Sender<Result<Vec<String>, StoreError>>,
     },
     PruneNonMatchingProcessSessions {
         allowed_names_lower: Vec<String>,
@@ -336,6 +369,19 @@ enum DbCommand {
     GetSessionsByIds {
         ids: Vec<String>,
         reply: oneshot::Sender<Result<Vec<AgentNode>, StoreError>>,
+    },
+    ListChildrenByParent {
+        parent_id: String,
+        limit: usize,
+        reply: oneshot::Sender<Result<Vec<AgentNode>, StoreError>>,
+    },
+    CountChildrenByParent {
+        reply: oneshot::Sender<Result<HashMap<String, SubagentCounts>, StoreError>>,
+    },
+    ListAgentEvents {
+        agent_id: String,
+        limit: usize,
+        reply: oneshot::Sender<Result<Vec<NormalizedEvent>, StoreError>>,
     },
     UpsertCanvasNode {
         state: CanvasNodeState,
@@ -501,20 +547,114 @@ impl StateStore {
         rx.await.map_err(|_| StoreError::ActorClosed)?
     }
 
-    /// Marks all open alerts matching `(agent_id, rule_id)` as resolved/acknowledged; returns the
-    /// number of updated rows.
+    /// Marks all open alerts matching `(agent_id, rule_id)` as resolved with `reason`; returns
+    /// the number of updated rows.
     pub async fn resolve_alerts_by_rule(
         &self,
         agent_id: &str,
         rule_id: &str,
         resolved_at_ms: i64,
+        reason: &str,
     ) -> Result<usize, StoreError> {
+        let clean_reason = self.scrubber.scrub_text(reason);
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(DbCommand::ResolveAlertsByRule {
                 agent_id: agent_id.to_owned(),
                 rule_id: rule_id.to_owned(),
                 resolved_at_ms,
+                reason: clean_reason,
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        rx.await.map_err(|_| StoreError::ActorClosed)?
+    }
+
+    /// Auto-resolves open alerts whose `agent_id` no longer exists in `agent_sessions`.
+    pub async fn resolve_orphaned_alerts(&self, now_ms: i64) -> Result<usize, StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ResolveOrphanedAlerts {
+                now_ms,
+                reason: "Sesión de agente inexistente o archivada".to_owned(),
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        rx.await.map_err(|_| StoreError::ActorClosed)?
+    }
+
+    /// Removes ALL persisted `process_monitor` sessions from `agent_sessions`, resolves their open
+    /// alerts with a descriptive reason, and evicts them from the live registry. Never touches
+    /// `audit_log`.
+    pub async fn prune_all_process_monitor_sessions(
+        &self,
+        now_ms: i64,
+    ) -> Result<usize, StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::PruneAllProcessMonitorSessions {
+                now_ms,
+                reason: "Proceso del SO excluido del registro de agentes".to_owned(),
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        let deleted_ids = rx.await.map_err(|_| StoreError::ActorClosed)??;
+        let removed_count = deleted_ids.len();
+        if !deleted_ids.is_empty() {
+            self.with_registry_write(|reg| {
+                for id in &deleted_ids {
+                    let _ = reg.agents.remove(id);
+                }
+            })?;
+        }
+        Ok(removed_count)
+    }
+
+    /// Lists child subagents linked to `parent_id` (excluding `process_monitor`), newest first.
+    pub async fn list_children_by_parent(
+        &self,
+        parent_id: &str,
+        limit: usize,
+    ) -> Result<Vec<AgentNode>, StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ListChildrenByParent {
+                parent_id: parent_id.to_owned(),
+                limit: limit.clamp(1, 100),
+                reply,
+            })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        rx.await.map_err(|_| StoreError::ActorClosed)?
+    }
+
+    /// Returns `(total, completed)` child subagent counts grouped by `parent_id`
+    /// (excluding `process_monitor`).
+    pub async fn count_children_by_parent(
+        &self,
+    ) -> Result<HashMap<String, SubagentCounts>, StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::CountChildrenByParent { reply })
+            .await
+            .map_err(|_| StoreError::ActorClosed)?;
+        rx.await.map_err(|_| StoreError::ActorClosed)?
+    }
+
+    /// Fetches the most recent persisted events for `agent_id` in chronological (ascending) order.
+    pub async fn list_agent_events_persisted(
+        &self,
+        agent_id: &str,
+        limit: usize,
+    ) -> Result<Vec<NormalizedEvent>, StoreError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(DbCommand::ListAgentEvents {
+                agent_id: agent_id.to_owned(),
+                limit: limit.clamp(1, 200),
                 reply,
             })
             .await
@@ -804,7 +944,10 @@ fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection, StoreError>
                  detail             TEXT NOT NULL,
                  created_at_ms      INTEGER NOT NULL,
                  acknowledged       INTEGER NOT NULL DEFAULT 0,
-                 acknowledged_at_ms INTEGER
+                 acknowledged_at_ms INTEGER,
+                 resolved           INTEGER NOT NULL DEFAULT 0,
+                 resolved_at_ms     INTEGER,
+                 resolution_reason  TEXT
              );
              CREATE INDEX IF NOT EXISTS idx_alerts_ack_created_id
                  ON alerts (acknowledged, created_at_ms DESC, id DESC);
@@ -844,6 +987,10 @@ fn open_and_init_connection(db_path: &PathBuf) -> Result<Connection, StoreError>
              COMMIT;"
         ))
         .map_err(|err| StoreError::Database(err.to_string()))?;
+
+        // Idempotent v1 -> v2 upgrade for existing databases whose `alerts` table predates
+        // `resolved`, `resolved_at_ms`, and `resolution_reason`.
+        ensure_alerts_v2_columns(&conn)?;
     }
 
     Ok(conn)
@@ -1016,14 +1163,17 @@ fn execute_single_command(conn: &Connection, cmd: DbCommand) {
             let res = conn
                 .execute(
                     "INSERT INTO alerts
-                     (id, agent_id, rule_id, severity, title, detail, created_at_ms, acknowledged, acknowledged_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                     (id, agent_id, rule_id, severity, title, detail, created_at_ms, acknowledged, acknowledged_at_ms, resolved, resolved_at_ms, resolution_reason)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(id) DO UPDATE SET
                        severity = excluded.severity,
                        title = excluded.title,
                        detail = excluded.detail,
                        acknowledged = excluded.acknowledged,
-                       acknowledged_at_ms = excluded.acknowledged_at_ms",
+                       acknowledged_at_ms = excluded.acknowledged_at_ms,
+                       resolved = excluded.resolved,
+                       resolved_at_ms = excluded.resolved_at_ms,
+                       resolution_reason = excluded.resolution_reason",
                     params![
                         alert.id,
                         alert.agent_id,
@@ -1033,7 +1183,10 @@ fn execute_single_command(conn: &Connection, cmd: DbCommand) {
                         alert.detail,
                         alert.created_at_ms,
                         i32::from(alert.acknowledged),
-                        alert.acknowledged_at_ms
+                        alert.acknowledged_at_ms,
+                        i32::from(alert.resolved),
+                        alert.resolved_at_ms,
+                        alert.resolution_reason
                     ],
                 )
                 .map(|_| ())
@@ -1058,17 +1211,70 @@ fn execute_single_command(conn: &Connection, cmd: DbCommand) {
             agent_id,
             rule_id,
             resolved_at_ms,
+            reason,
             reply,
         } => {
             let res = conn
                 .execute(
                     "UPDATE alerts
-                     SET acknowledged = 1, acknowledged_at_ms = ?1
-                     WHERE agent_id = ?2 AND rule_id = ?3 AND acknowledged = 0",
-                    params![resolved_at_ms, agent_id, rule_id],
+                     SET resolved = 1,
+                         resolved_at_ms = ?1,
+                         resolution_reason = ?2,
+                         acknowledged = 1,
+                         acknowledged_at_ms = COALESCE(acknowledged_at_ms, ?1)
+                     WHERE agent_id = ?3 AND rule_id = ?4 AND resolved = 0 AND acknowledged = 0",
+                    params![resolved_at_ms, reason, agent_id, rule_id],
                 )
                 .map_err(|err| StoreError::Database(err.to_string()));
             let _ = reply.send(res);
+        }
+        DbCommand::ResolveOrphanedAlerts {
+            now_ms,
+            reason,
+            reply,
+        } => {
+            let res = conn
+                .execute(
+                    "UPDATE alerts
+                     SET resolved = 1,
+                         resolved_at_ms = ?1,
+                         resolution_reason = ?2,
+                         acknowledged = 1,
+                         acknowledged_at_ms = COALESCE(acknowledged_at_ms, ?1)
+                     WHERE resolved = 0
+                       AND acknowledged = 0
+                       AND agent_id IS NOT NULL
+                       AND agent_id NOT IN (SELECT id FROM agent_sessions)",
+                    params![now_ms, reason],
+                )
+                .map_err(|err| StoreError::Database(err.to_string()));
+            let _ = reply.send(res);
+        }
+        DbCommand::PruneAllProcessMonitorSessions {
+            now_ms,
+            reason,
+            reply,
+        } => {
+            let _ = reply.send(prune_all_process_monitor_sessions_sql(
+                conn, now_ms, &reason,
+            ));
+        }
+        DbCommand::ListChildrenByParent {
+            parent_id,
+            limit,
+            reply,
+        } => {
+            let _ = reply.send(query_children_by_parent(conn, &parent_id, limit));
+        }
+        DbCommand::CountChildrenByParent { reply } => {
+            let _ = reply.send(count_children_by_parent_sql(conn));
+        }
+        DbCommand::ListAgentEvents {
+            agent_id,
+            limit,
+            reply,
+        } => {
+            let _ = reply.send(query_agent_events(conn, &agent_id, limit));
         }
         DbCommand::PruneNonMatchingProcessSessions {
             allowed_names_lower,
@@ -1228,17 +1434,22 @@ fn query_history(
     limit: usize,
 ) -> Result<Vec<AgentNode>, StoreError> {
     let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+    let proc_provider = serde_json::to_string(&ProviderKind::ProcessMonitor)
+        .map_err(|err| StoreError::Serialization(err.to_string()))?;
     let jsons: Vec<String> = match cursor {
         None => {
             let mut stmt = conn
                 .prepare(
                     "SELECT snapshot_json FROM agent_sessions
+                     WHERE provider != ?1
                      ORDER BY updated_at_ms DESC, id DESC
-                     LIMIT ?1",
+                     LIMIT ?2",
                 )
                 .map_err(|err| StoreError::Database(err.to_string()))?;
             let rows = stmt
-                .query_map(params![limit_i64], |row| row.get::<_, String>(0))
+                .query_map(params![proc_provider, limit_i64], |row| {
+                    row.get::<_, String>(0)
+                })
                 .map_err(|err| StoreError::Database(err.to_string()))?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|err| StoreError::Database(err.to_string()))?
@@ -1247,15 +1458,16 @@ fn query_history(
             let mut stmt = conn
                 .prepare(
                     "SELECT snapshot_json FROM agent_sessions
-                     WHERE (updated_at_ms, id) < (?1, ?2)
+                     WHERE provider != ?1 AND (updated_at_ms, id) < (?2, ?3)
                      ORDER BY updated_at_ms DESC, id DESC
-                     LIMIT ?3",
+                     LIMIT ?4",
                 )
                 .map_err(|err| StoreError::Database(err.to_string()))?;
             let rows = stmt
-                .query_map(params![cur.updated_at_ms, cur.id, limit_i64], |row| {
-                    row.get::<_, String>(0)
-                })
+                .query_map(
+                    params![proc_provider, cur.updated_at_ms, cur.id, limit_i64],
+                    |row| row.get::<_, String>(0),
+                )
                 .map_err(|err| StoreError::Database(err.to_string()))?;
             rows.collect::<Result<Vec<_>, _>>()
                 .map_err(|err| StoreError::Database(err.to_string()))?
@@ -1271,6 +1483,40 @@ fn query_history(
         .collect()
 }
 
+fn ensure_alerts_v2_columns(conn: &Connection) -> Result<(), StoreError> {
+    let existing_cols: HashSet<String> = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(alerts);")
+            .map_err(|err| StoreError::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|err| StoreError::Database(err.to_string()))?;
+        rows.collect::<Result<HashSet<_>, _>>()
+            .map_err(|err| StoreError::Database(err.to_string()))?
+    };
+
+    for (col, ddl) in [
+        (
+            "resolved",
+            "ALTER TABLE alerts ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0;",
+        ),
+        (
+            "resolved_at_ms",
+            "ALTER TABLE alerts ADD COLUMN resolved_at_ms INTEGER;",
+        ),
+        (
+            "resolution_reason",
+            "ALTER TABLE alerts ADD COLUMN resolution_reason TEXT;",
+        ),
+    ] {
+        if !existing_cols.contains(col) {
+            conn.execute_batch(ddl)
+                .map_err(|err| StoreError::Database(err.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
 fn query_alerts(
     conn: &Connection,
     only_unacked: bool,
@@ -1278,13 +1524,13 @@ fn query_alerts(
 ) -> Result<Vec<Alert>, StoreError> {
     let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
     let sql = if only_unacked {
-        "SELECT id, agent_id, rule_id, severity, title, detail, created_at_ms, acknowledged, acknowledged_at_ms
+        "SELECT id, agent_id, rule_id, severity, title, detail, created_at_ms, acknowledged, acknowledged_at_ms, resolved, resolved_at_ms, resolution_reason
          FROM alerts
-         WHERE acknowledged = 0
+         WHERE acknowledged = 0 AND resolved = 0
          ORDER BY created_at_ms DESC, id DESC
          LIMIT ?1"
     } else {
-        "SELECT id, agent_id, rule_id, severity, title, detail, created_at_ms, acknowledged, acknowledged_at_ms
+        "SELECT id, agent_id, rule_id, severity, title, detail, created_at_ms, acknowledged, acknowledged_at_ms, resolved, resolved_at_ms, resolution_reason
          FROM alerts
          ORDER BY created_at_ms DESC, id DESC
          LIMIT ?1"
@@ -1304,6 +1550,9 @@ fn query_alerts(
                 row.get::<_, i64>(6)?,
                 row.get::<_, i32>(7)? != 0,
                 row.get::<_, Option<i64>>(8)?,
+                row.get::<_, i32>(9)? != 0,
+                row.get::<_, Option<i64>>(10)?,
+                row.get::<_, Option<String>>(11)?,
             ))
         })
         .map_err(|err| StoreError::Database(err.to_string()))?;
@@ -1320,6 +1569,9 @@ fn query_alerts(
             created_at_ms,
             acknowledged,
             acknowledged_at_ms,
+            resolved,
+            resolved_at_ms,
+            resolution_reason,
         ) = item.map_err(|err| StoreError::Database(err.to_string()))?;
         let severity = serde_json::from_str(&sev_json)
             .map_err(|err| StoreError::Serialization(err.to_string()))?;
@@ -1333,6 +1585,9 @@ fn query_alerts(
             created_at_ms,
             acknowledged,
             acknowledged_at_ms,
+            resolved,
+            resolved_at_ms,
+            resolution_reason,
         });
     }
     Ok(out)
@@ -1363,6 +1618,152 @@ fn query_audit_log(conn: &Connection, limit: usize) -> Result<Vec<AuditEntry>, S
         .map_err(|err| StoreError::Database(err.to_string()))?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|err| StoreError::Database(err.to_string()))
+}
+
+fn prune_all_process_monitor_sessions_sql(
+    conn: &Connection,
+    now_ms: i64,
+    reason: &str,
+) -> Result<Vec<String>, StoreError> {
+    let proc_provider = serde_json::to_string(&ProviderKind::ProcessMonitor)
+        .map_err(|err| StoreError::Serialization(err.to_string()))?;
+
+    let to_delete: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT id FROM agent_sessions WHERE provider = ?1")
+            .map_err(|err| StoreError::Database(err.to_string()))?;
+        let rows = stmt
+            .query_map(params![proc_provider], |row| row.get::<_, String>(0))
+            .map_err(|err| StoreError::Database(err.to_string()))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| StoreError::Database(err.to_string()))?
+    };
+
+    if to_delete.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    conn.execute_batch("BEGIN IMMEDIATE;")
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    for id in &to_delete {
+        let step_res = conn
+            .execute("DELETE FROM agent_sessions WHERE id = ?1", params![id])
+            .and_then(|_| {
+                conn.execute(
+                    "UPDATE alerts
+                     SET resolved = 1,
+                         resolved_at_ms = ?1,
+                         resolution_reason = ?2,
+                         acknowledged = 1,
+                         acknowledged_at_ms = COALESCE(acknowledged_at_ms, ?1)
+                     WHERE agent_id = ?3 AND resolved = 0 AND acknowledged = 0",
+                    params![now_ms, reason, id],
+                )
+            });
+        if let Err(err) = step_res {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(StoreError::Database(err.to_string()));
+        }
+    }
+    conn.execute_batch("COMMIT;")
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    Ok(to_delete)
+}
+
+fn query_children_by_parent(
+    conn: &Connection,
+    parent_id: &str,
+    limit: usize,
+) -> Result<Vec<AgentNode>, StoreError> {
+    let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+    let proc_provider = serde_json::to_string(&ProviderKind::ProcessMonitor)
+        .map_err(|err| StoreError::Serialization(err.to_string()))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT snapshot_json FROM agent_sessions
+             WHERE parent_id = ?1 AND provider != ?2
+             ORDER BY updated_at_ms DESC, id DESC
+             LIMIT ?3",
+        )
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    let rows = stmt
+        .query_map(params![parent_id, proc_provider, limit_i64], |row| {
+            row.get::<_, String>(0)
+        })
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    let jsons = rows
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    jsons
+        .into_iter()
+        .map(|raw| {
+            serde_json::from_str::<AgentNode>(&raw)
+                .map_err(|err| StoreError::Serialization(err.to_string()))
+        })
+        .collect()
+}
+
+fn count_children_by_parent_sql(
+    conn: &Connection,
+) -> Result<HashMap<String, SubagentCounts>, StoreError> {
+    let proc_provider = serde_json::to_string(&ProviderKind::ProcessMonitor)
+        .map_err(|err| StoreError::Serialization(err.to_string()))?;
+    let done_status = serde_json::to_string(&AgentStatus::Completed)
+        .map_err(|err| StoreError::Serialization(err.to_string()))?;
+    let stopped_status = serde_json::to_string(&AgentStatus::Stopped)
+        .map_err(|err| StoreError::Serialization(err.to_string()))?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT parent_id, status FROM agent_sessions
+             WHERE parent_id IS NOT NULL AND provider != ?1",
+        )
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    let rows = stmt
+        .query_map(params![proc_provider], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    let mut counts: HashMap<String, SubagentCounts> = HashMap::new();
+    for item in rows {
+        let (parent_id, status) = item.map_err(|err| StoreError::Database(err.to_string()))?;
+        let entry = counts.entry(parent_id).or_default();
+        entry.total = entry.total.saturating_add(1);
+        if status == done_status || status == stopped_status {
+            entry.completed = entry.completed.saturating_add(1);
+        }
+    }
+    Ok(counts)
+}
+
+fn query_agent_events(
+    conn: &Connection,
+    agent_id: &str,
+    limit: usize,
+) -> Result<Vec<NormalizedEvent>, StoreError> {
+    let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, payload_json FROM events
+             WHERE agent_id = ?1
+             ORDER BY seq DESC
+             LIMIT ?2",
+        )
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    let rows = stmt
+        .query_map(params![agent_id, limit_i64], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(|err| StoreError::Database(err.to_string()))?;
+    let mut out = Vec::new();
+    for item in rows {
+        let (seq_i64, json) = item.map_err(|err| StoreError::Database(err.to_string()))?;
+        let mut event: NormalizedEvent = serde_json::from_str(&json)
+            .map_err(|err| StoreError::Serialization(err.to_string()))?;
+        event.seq = u64::try_from(seq_i64).unwrap_or(0);
+        out.push(event);
+    }
+    out.reverse();
+    Ok(out)
 }
 
 fn prune_non_matching_process_sessions_sql(
@@ -1470,6 +1871,7 @@ fn event_kind_label(kind: &EventKind) -> &'static str {
         EventKind::TokenUsageUpdated { .. } => "token_usage_updated",
         EventKind::QuotaUpdated { .. } => "quota_updated",
         EventKind::AlertRaised { .. } => "alert_raised",
+        EventKind::AlertResolved { .. } => "alert_resolved",
         EventKind::StatusChanged { .. } => "status_changed",
         EventKind::LogLine { .. } => "log_line",
     }
@@ -1497,6 +1899,9 @@ fn scrub_agent_node(scrubber: &SecretScrubber, node: &mut AgentNode) {
     for step in &mut node.steps {
         step.title = scrubber.scrub_text(&step.title);
     }
+    for task in &mut node.task_history {
+        task.summary = scrubber.scrub_text(&task.summary);
+    }
     if let Some(tool) = node.current_tool.as_mut() {
         scrub_tool_activity(scrubber, tool);
     }
@@ -1505,6 +1910,7 @@ fn scrub_agent_node(scrubber: &SecretScrubber, node: &mut AgentNode) {
 fn scrub_alert(scrubber: &SecretScrubber, alert: &mut Alert) {
     alert.title = scrubber.scrub_text(&alert.title);
     alert.detail = scrubber.scrub_text(&alert.detail);
+    scrub_opt(scrubber, &mut alert.resolution_reason);
 }
 
 fn scrub_event(scrubber: &SecretScrubber, event: &mut NormalizedEvent) {
@@ -1519,6 +1925,9 @@ fn scrub_event(scrubber: &SecretScrubber, event: &mut NormalizedEvent) {
             scrub_tool_activity(scrubber, activity);
         }
         EventKind::AlertRaised { alert } => scrub_alert(scrubber, alert),
+        EventKind::AlertResolved { reason, .. } => {
+            *reason = scrubber.scrub_text(reason);
+        }
         EventKind::StatusChanged { reason, .. } => scrub_opt(scrubber, reason),
         EventKind::LogLine { message } => {
             *message = scrubber.scrub_text(message);
@@ -1563,6 +1972,7 @@ mod tests {
             current_url: None,
             blocked_reason: None,
             steps: Vec::new(),
+            task_history: Vec::new(),
             action_count: 1,
             current_tool: None,
             token_usage: TokenUsage::default(),
@@ -1613,6 +2023,9 @@ mod tests {
                 created_at_ms: 1_200,
                 acknowledged: false,
                 acknowledged_at_ms: None,
+                resolved: false,
+                resolved_at_ms: None,
+                resolution_reason: None,
             })
             .await?;
         let unacked = store.list_alerts(true, 10).await?;
@@ -1923,6 +2336,7 @@ mod tests {
                 title: "Read rules".to_owned(),
                 status: crate::model::StepStatus::Done,
             }],
+            task_history: Vec::new(),
             action_count: 5,
             current_tool: None,
             token_usage: TokenUsage {
@@ -1960,6 +2374,7 @@ mod tests {
             current_url: None,
             blocked_reason: None,
             steps: Vec::new(),
+            task_history: Vec::new(),
             action_count: 2,
             current_tool: None,
             token_usage: TokenUsage::default(),
@@ -2082,6 +2497,9 @@ mod tests {
                 created_at_ms: 1_000,
                 acknowledged: false,
                 acknowledged_at_ms: None,
+                resolved: false,
+                resolved_at_ms: None,
+                resolution_reason: None,
             })
             .await?;
         store
@@ -2095,17 +2513,157 @@ mod tests {
                 created_at_ms: 1_000,
                 acknowledged: false,
                 acknowledged_at_ms: None,
+                resolved: false,
+                resolved_at_ms: None,
+                resolution_reason: None,
             })
             .await?;
 
         let changed = store
-            .resolve_alerts_by_rule("ag:1", "step_timeout", 2_000)
+            .resolve_alerts_by_rule("ag:1", "step_timeout", 2_000, "Sesión finalizada")
             .await?;
         assert_eq!(changed, 1);
+
+        let all = store.list_alerts(false, 10).await?;
+        let resolved_alert = all
+            .iter()
+            .find(|a| a.id == "a-timeout")
+            .ok_or("missing resolved alert")?;
+        assert!(resolved_alert.resolved);
+        assert_eq!(resolved_alert.resolved_at_ms, Some(2_000));
+        assert_eq!(
+            resolved_alert.resolution_reason.as_deref(),
+            Some("Sesión finalizada")
+        );
 
         let unacked = store.list_alerts(true, 10).await?;
         assert_eq!(unacked.len(), 1);
         assert_eq!(unacked[0].id, "a-other");
+
+        let _ = store.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn migrates_v1_alerts_table_to_v2_idempotently() -> TestResult {
+        let db_path = temp_db_path("migrate_v1_v2");
+        {
+            let conn = Connection::open(&db_path)?;
+            conn.execute_batch(
+                "CREATE TABLE alerts (
+                     id                 TEXT PRIMARY KEY,
+                     agent_id           TEXT,
+                     rule_id            TEXT NOT NULL,
+                     severity           TEXT NOT NULL,
+                     title              TEXT NOT NULL,
+                     detail             TEXT NOT NULL,
+                     created_at_ms      INTEGER NOT NULL,
+                     acknowledged       INTEGER NOT NULL DEFAULT 0,
+                     acknowledged_at_ms INTEGER
+                 );
+                 INSERT INTO alerts (id, agent_id, rule_id, severity, title, detail, created_at_ms, acknowledged)
+                 VALUES ('old-1', 'ag:old', 'step_timeout', '\"warning\"', 'Old', 'detail', 100, 0);
+                 PRAGMA user_version = 1;",
+            )?;
+        }
+
+        let store = StateStore::open(StoreConfig::new(&db_path), CancellationToken::new())?;
+        let alerts = store.list_alerts(false, 10).await?;
+        assert_eq!(alerts.len(), 1);
+        assert!(!alerts[0].resolved);
+        assert!(alerts[0].resolution_reason.is_none());
+
+        let orphaned = store.resolve_orphaned_alerts(500).await?;
+        assert_eq!(orphaned, 1);
+        let after = store.list_alerts(false, 10).await?;
+        assert!(after[0].resolved);
+        assert_eq!(after[0].resolved_at_ms, Some(500));
+        assert!(after[0].resolution_reason.is_some());
+
+        let _ = store.shutdown().await?;
+        cleanup_db(&db_path);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn prune_all_process_monitor_sessions_and_history_excludes_processes() -> TestResult {
+        let cancel = CancellationToken::new();
+        let store = StateStore::open(StoreConfig::new(PathBuf::from(":memory:")), cancel)?;
+
+        let mut agy = sample_agent("proc:100:1", 1_000, "PID 100");
+        agy.name = "agy.exe".to_owned();
+        agy.provider = ProviderKind::ProcessMonitor;
+        store.upsert_agent(agy).await?;
+
+        let mut real_conv = sample_agent("ag:parent", 2_000, "Main task");
+        real_conv.provider = ProviderKind::AntigravityTranscript;
+        store.upsert_agent(real_conv).await?;
+
+        let mut child = sample_agent("ag:child-1", 2_100, "Sub task");
+        child.provider = ProviderKind::AntigravityTranscript;
+        child.parent_id = Some("ag:parent".to_owned());
+        child.status = AgentStatus::Completed;
+        child.completed_at_ms = Some(2_100);
+        store.upsert_agent(child).await?;
+
+        store
+            .raise_alert(Alert {
+                id: "proc-alert".to_owned(),
+                agent_id: Some("proc:100:1".to_owned()),
+                rule_id: "step_timeout".to_owned(),
+                severity: AlertSeverity::Warning,
+                title: "Stale".to_owned(),
+                detail: "proc".to_owned(),
+                created_at_ms: 1_000,
+                acknowledged: false,
+                acknowledged_at_ms: None,
+                resolved: false,
+                resolved_at_ms: None,
+                resolution_reason: None,
+            })
+            .await?;
+
+        let _ = store
+            .append_audit(1_000, "system", "init", "daemon", "start", "ok")
+            .await?;
+
+        let removed = store.prune_all_process_monitor_sessions(3_000).await?;
+        assert_eq!(removed, 1);
+
+        let history = store.list_history(None, 20).await?;
+        assert_eq!(history.len(), 2);
+        assert!(
+            history
+                .iter()
+                .all(|n| n.provider != ProviderKind::ProcessMonitor)
+        );
+
+        let alerts = store.list_alerts(false, 10).await?;
+        assert!(alerts[0].resolved);
+        assert_eq!(store.list_audit_log(10).await?.len(), 1);
+
+        let counts = store.count_children_by_parent().await?;
+        let pc = counts.get("ag:parent").ok_or("missing parent counts")?;
+        assert_eq!(pc.total, 1);
+        assert_eq!(pc.completed, 1);
+
+        let children = store.list_children_by_parent("ag:parent", 10).await?;
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].id, "ag:child-1");
+
+        let _ = store
+            .record_event(NormalizedEvent {
+                seq: 0,
+                timestamp_ms: 2_500,
+                provider: ProviderKind::AntigravityTranscript,
+                agent_id: "ag:child-1".to_owned(),
+                kind: EventKind::LogLine {
+                    message: "step done".to_owned(),
+                },
+            })
+            .await?;
+        let persisted = store.list_agent_events_persisted("ag:child-1", 10).await?;
+        assert_eq!(persisted.len(), 1);
 
         let _ = store.shutdown().await?;
         Ok(())
@@ -2148,6 +2706,9 @@ mod tests {
                 created_at_ms: 1_000,
                 acknowledged: false,
                 acknowledged_at_ms: None,
+                resolved: false,
+                resolved_at_ms: None,
+                resolution_reason: None,
             })
             .await?;
         let _ = store
@@ -2159,8 +2720,24 @@ mod tests {
             .await?;
         assert_eq!(removed, 2);
 
+        // `list_history` excludes OS process_monitor rows by design (defense-in-depth).
         let history = store.list_history(None, 20).await?;
-        let ids: HashSet<&str> = history.iter().map(|n| n.id.as_str()).collect();
+        let history_ids: HashSet<&str> = history.iter().map(|n| n.id.as_str()).collect();
+        assert!(history_ids.contains("ag:conv-1"));
+        assert!(!history_ids.contains("proc:100:1"));
+        assert!(!history_ids.contains("proc:200:1"));
+        assert!(!history_ids.contains("proc:300:1"));
+
+        // Verify the table itself retained only `proc:100:1` and `ag:conv-1`.
+        let persisted = store
+            .get_sessions_by_ids(&[
+                "proc:100:1".to_owned(),
+                "proc:200:1".to_owned(),
+                "proc:300:1".to_owned(),
+                "ag:conv-1".to_owned(),
+            ])
+            .await?;
+        let ids: HashSet<&str> = persisted.iter().map(|n| n.id.as_str()).collect();
         assert!(ids.contains("proc:100:1"));
         assert!(ids.contains("ag:conv-1"));
         assert!(!ids.contains("proc:200:1"));
