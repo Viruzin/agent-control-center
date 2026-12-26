@@ -1,5 +1,5 @@
 import { formatTokens } from "../format.js";
-import { isTerminalStatus } from "../state.js";
+import { isOpenAlert, isTerminalStatus } from "../state.js";
 import type {
   AgentNode,
   Alert,
@@ -39,8 +39,8 @@ export function TopBar({
   const idleCount = liveAgents.filter((a) => a.status === "idle").length;
   const blockedAuthCount = liveAgents.filter((a) => a.status === "blocked_auth").length;
   const openQuestionCount = liveAgents.filter((a) => a.status === "open_question").length;
-  const unackedAlerts = alerts.filter((a) => !a.acknowledged).length;
-  const aggregateTokens = agents.reduce((acc, a) => acc + a.token_usage.total_tokens, 0);
+  const unackedAlerts = alerts.filter(isOpenAlert).length;
+  const aggregateTokens = liveAgents.reduce((acc, a) => acc + a.token_usage.total_tokens, 0);
 
   const gemini5h = quotas.find((q) => q.name === "gemini-5h");
   const geminiWeekly = quotas.find((q) => q.name === "gemini-weekly");

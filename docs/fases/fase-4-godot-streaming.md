@@ -20,6 +20,7 @@ Anterior (hermano): [[fase-3-frontend-ui|Fase 3 — Frontend Autocontenido (ui/)
 
 - Sesión: [[2026-12-26-130e1f1d|2026-12-26 — Fase 4 Streaming Godot, Release Check y Fase 5]]
 - Sesión: [[2026-12-26-130e1f1d-fix|2026-12-26 — Higiene de Telemetría, Filtro de Procesos y Panel Activo]]
+- Sesión: [[2026-12-26-130e1f1d-hierarchy|2026-12-26 — Agentes Reales, Subagentes en Grilla, Inspeccionar y Alertas Resueltas]]
 
 ## Tareas de Fase 4 (`juegoDeMierda/tools/daily-godot-research/run-daily-godot-research.ps1`)
 

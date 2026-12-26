@@ -5,12 +5,19 @@ import test from "node:test";
 import { isSafeHttpUrl } from "../src/security.ts";
 import {
   TWO_HOURS_MS,
+  CANVAS_COL_STEP,
+  CANVAS_ROW_STEP,
   applyIncrementalEvent,
   applySnapshot,
   computeAutoLayout,
   createInitialDashboardState,
+  findNearestFreeSlot,
   isDashboardActiveAgent,
+  isLiveWorkingStatus,
+  isOpenAlert,
+  isRootSidebarAgent,
   isVisibleOnCanvas,
+  resolveCanvasPositions,
 } from "../src/state.ts";
 import { createDualTransport, type McpAppClientLike } from "../src/transport.ts";
 import type { AgentNode, PollStateSnapshot } from "../src/types.ts";
@@ -408,4 +415,175 @@ test("computeAutoLayout distributes standalone roots in a 3-column grid and keep
   assert.equal(solo4.x, soloNew.x);
   assert.equal(soloOld.y, solo4.y);
   assert.ok((pos["tree-parent"]?.y ?? 9999) < soloNew.y);
+});
+
+test("isRootSidebarAgent excludes subagents and alert_resolved updates open alerts live", () => {
+  const unacked = new Set<string>();
+  const root = sampleAgent({ id: "root-1", parent_id: null, status: "active" });
+  const sub = sampleAgent({ id: "sub-1", parent_id: "root-1", status: "active" });
+  assert.equal(isRootSidebarAgent(root, undefined, unacked), true);
+  assert.equal(isRootSidebarAgent(sub, undefined, unacked), false);
+
+  let state = createInitialDashboardState();
+  state = applySnapshot(state, {
+    ...sampleSnapshot(),
+    subagent_counts: { "root-1": { total: 2, completed: 1 } },
+    alerts: [
+      {
+        id: "al-1",
+        agent_id: "root-1",
+        rule_id: "step_timeout",
+        severity: "warning",
+        title: "Timeout",
+        detail: "stale",
+        created_at_ms: 100,
+        acknowledged: false,
+        acknowledged_at_ms: null,
+        resolved: false,
+        resolved_at_ms: null,
+        resolution_reason: null,
+      },
+    ],
+  });
+  assert.equal(state.subagentCounts["root-1"]?.completed, 1);
+  assert.equal(isOpenAlert(state.alerts[0]!), true);
+
+  state = applyIncrementalEvent(state, {
+    seq: 44,
+    timestamp_ms: 200,
+    provider: { external: "verifier" },
+    agent_id: "root-1",
+    kind: {
+      type: "alert_resolved",
+      agent_id: "root-1",
+      rule_id: "step_timeout",
+      resolved_at_ms: 200,
+      reason: "Sesión finalizada",
+    },
+  });
+  assert.equal(isOpenAlert(state.alerts[0]!), false);
+  assert.equal(state.alerts[0]?.resolved, true);
+  assert.equal(state.alerts[0]?.resolution_reason, "Sesión finalizada");
+});
+
+test("fetchSubagents uses get_subagents in MCP App mode and /api/subagents in HTTP mode", async () => {
+  const mcpCalls: string[] = [];
+  const mockApp: McpAppClientLike = {
+    async connect() {},
+    async callServerTool(params) {
+      mcpCalls.push(params.name);
+      if (params.name === "app_poll_state") {
+        return { content: [{ type: "text", text: JSON.stringify(sampleSnapshot()) }] };
+      }
+      if (params.name === "get_subagents") {
+        return {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify([sampleAgent({ id: "sub-1", parent_id: "agent-1" })]),
+            },
+          ],
+        };
+      }
+      return { content: [{ type: "text", text: "[]" }] };
+    },
+  };
+  const mcpTransport = createDualTransport(
+    { onModeChange: () => {}, onSnapshot: () => {}, onEvent: () => {} },
+    { isEmbeddedIframe: () => true, createMcpApp: () => mockApp, pollIntervalMs: 60_000 },
+  );
+  await mcpTransport.start();
+  const mcpSubs = await mcpTransport.fetchSubagents("agent-1");
+  assert.equal(mcpSubs[0]?.id, "sub-1");
+  assert.ok(mcpCalls.includes("get_subagents"));
+  mcpTransport.stop();
+
+  const seenUrls: string[] = [];
+  const wsTransport = createDualTransport(
+    { onModeChange: () => {}, onSnapshot: () => {}, onEvent: () => {} },
+    {
+      isEmbeddedIframe: () => false,
+      getLocation: () => ({ host: "127.0.0.1:4780", protocol: "http:" }),
+      createWebSocket: () =>
+        ({ readyState: 1, addEventListener() {}, close() {} }) as unknown as WebSocket,
+      fetchFn: async (input) => {
+        const url = String(input);
+        seenUrls.push(url);
+        if (url.startsWith("/api/state")) {
+          return new Response(JSON.stringify(sampleSnapshot()), { status: 200 });
+        }
+        return new Response(JSON.stringify([sampleAgent({ id: "sub-2", parent_id: "agent-1" })]), {
+          status: 200,
+        });
+      },
+    },
+  );
+  await wsTransport.start();
+  const httpSubs = await wsTransport.fetchSubagents("agent-1");
+  assert.equal(httpSubs[0]?.id, "sub-2");
+  assert.ok(seenUrls.some((u) => u === "/api/subagents?parent_id=agent-1"));
+  wsTransport.stop();
+});
+
+test("isLiveWorkingStatus excludes idle and terminal statuses", () => {
+  assert.equal(isLiveWorkingStatus("active"), true);
+  assert.equal(isLiveWorkingStatus("blocked_auth"), true);
+  assert.equal(isLiveWorkingStatus("open_question"), true);
+  assert.equal(isLiveWorkingStatus("error"), true);
+  assert.equal(isLiveWorkingStatus("idle"), false);
+  assert.equal(isLiveWorkingStatus("completed"), false);
+  assert.equal(isLiveWorkingStatus("stopped"), false);
+});
+
+test("findNearestFreeSlot places at center when clear and avoids collisions when occupied", () => {
+  const free = findNearestFreeSlot({ x: 500, y: 400 }, []);
+  assert.deepEqual(free, { x: 352, y: 310 });
+
+  const avoided = findNearestFreeSlot({ x: 500, y: 400 }, [free]);
+  assert.notDeepEqual(avoided, free);
+  assert.ok(
+    Math.abs(avoided.x - free.x) >= CANVAS_COL_STEP ||
+      Math.abs(avoided.y - free.y) >= CANVAS_ROW_STEP,
+  );
+});
+
+test("resolveCanvasPositions anchors subagents in compact 3-row columns beside their parent", () => {
+  const parent = sampleAgent({ id: "root", parent_id: null, status: "active" });
+  const children = [1, 2, 3, 4, 5].map((i) =>
+    sampleAgent({
+      id: `sub-${i}`,
+      parent_id: "root",
+      status: i === 1 ? "active" : "completed",
+      updated_at_ms: 1000 + i,
+    }),
+  );
+  const canvasNodes = {
+    root: { agent_id: "root", x: 400, y: 300, pinned: true, hidden: false, updated_at_ms: 1 },
+    // Unpinned stale coordinates on a subagent must be ignored in favor of parent-anchored layout.
+    "sub-2": {
+      agent_id: "sub-2",
+      x: 50,
+      y: 2800,
+      pinned: false,
+      hidden: false,
+      updated_at_ms: 1,
+    },
+  };
+
+  const pos = resolveCanvasPositions([parent, ...children], canvasNodes, {});
+  assert.deepEqual(pos["root"], { x: 400, y: 300 });
+  // Active subagent placed first in column 1 directly to the right of root.
+  assert.equal(pos["sub-1"]?.x, 400 + CANVAS_COL_STEP);
+  // 4th and 5th children wrap into column 2 instead of stretching far downward.
+  const col1 = children.filter((c) => pos[c.id]?.x === 400 + CANVAS_COL_STEP);
+  const col2 = children.filter((c) => pos[c.id]?.x === 400 + CANVAS_COL_STEP * 2);
+  assert.equal(col1.length, 3);
+  assert.equal(col2.length, 2);
+  assert.ok(Math.abs((pos["sub-2"]?.y ?? 9999) - 300) <= CANVAS_ROW_STEP);
+
+  // Dragging the parent drags unpinned subagents along with it.
+  const dragged = resolveCanvasPositions([parent, ...children], canvasNodes, {
+    root: { x: 800, y: 600 },
+  });
+  assert.equal(dragged["sub-1"]?.x, 800 + CANVAS_COL_STEP);
 });

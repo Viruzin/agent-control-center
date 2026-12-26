@@ -47,6 +47,7 @@ export interface ControlTransport {
   fetchHistory: (limit?: number) => Promise<AgentNode[]>;
   fetchAuditLog: (limit?: number) => Promise<AuditEntry[]>;
   fetchTimeline: (agentId: string, limit?: number) => Promise<NormalizedEvent[]>;
+  fetchSubagents: (parentId: string) => Promise<AgentNode[]>;
   openExternalUrl: (url: string) => Promise<void>;
 }
 
@@ -482,6 +483,18 @@ export function createDualTransport(
       return httpJson<NormalizedEvent[]>(
         `/api/timeline?agent_id=${encodeURIComponent(agentId)}&limit=${limit}`,
       );
+    },
+
+    async fetchSubagents(parentId: string) {
+      if (activeMode === "mcp-app" && mcpApp) {
+        return extractToolJson<AgentNode[]>(
+          await mcpApp.callServerTool({
+            name: "get_subagents",
+            arguments: { parent_id: parentId },
+          }),
+        );
+      }
+      return httpJson<AgentNode[]>(`/api/subagents?parent_id=${encodeURIComponent(parentId)}`);
     },
 
     async openExternalUrl(url: string) {

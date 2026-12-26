@@ -1,6 +1,7 @@
 import type {
   AgentNode,
   AgentStatus,
+  Alert,
   CanvasNodeState,
   DashboardState,
   NormalizedEvent,
@@ -8,11 +9,17 @@ import type {
 } from "./types.js";
 
 export const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
+export const CANVAS_CARD_W = 296;
+export const CANVAS_CARD_H = 180;
+export const CANVAS_COL_STEP = 350;
+export const CANVAS_ROW_STEP = 216;
 const MAX_STORED_EVENTS = 250;
 
 export function createInitialDashboardState(): DashboardState {
   return {
     agents: [],
+    subagentCounts: {},
+    subagentsByParent: {},
     alerts: [],
     canvasNodes: {},
     quotas: [],
@@ -24,6 +31,10 @@ export function createInitialDashboardState(): DashboardState {
     auditLog: [],
     timelines: {},
   };
+}
+
+export function isOpenAlert(alert: Alert): boolean {
+  return !alert.acknowledged && !alert.resolved;
 }
 
 export function applySnapshot(prev: DashboardState, snap: PollStateSnapshot): DashboardState {
@@ -40,6 +51,7 @@ export function applySnapshot(prev: DashboardState, snap: PollStateSnapshot): Da
   return {
     ...prev,
     agents: snap.agents,
+    subagentCounts: snap.subagent_counts ?? prev.subagentCounts,
     alerts: snap.alerts,
     canvasNodes: canvasMap,
     quotas: snap.quotas,
@@ -103,6 +115,24 @@ export function applyIncrementalEvent(prev: DashboardState, ev: NormalizedEvent)
       const incoming = ev.kind.alert;
       const filtered = prev.alerts.filter((a) => a.id !== incoming.id);
       alerts = [incoming, ...filtered].slice(0, 200);
+      break;
+    }
+    case "alert_resolved": {
+      const { agent_id: targetAgent, rule_id: targetRule, resolved_at_ms, reason } = ev.kind;
+      alerts = prev.alerts.map((alert) => {
+        const matchesAgent = targetAgent === null || alert.agent_id === targetAgent;
+        if (matchesAgent && alert.rule_id === targetRule && isOpenAlert(alert)) {
+          return {
+            ...alert,
+            resolved: true,
+            resolved_at_ms,
+            resolution_reason: reason,
+            acknowledged: true,
+            acknowledged_at_ms: alert.acknowledged_at_ms ?? resolved_at_ms,
+          };
+        }
+        return alert;
+      });
       break;
     }
     case "status_changed": {
@@ -179,6 +209,141 @@ export function isBlockedStatus(status: AgentStatus): boolean {
 }
 
 /**
+ * Returns true only when an agent is genuinely working or blocked awaiting attention (never `idle`).
+ */
+export function isLiveWorkingStatus(status: AgentStatus): boolean {
+  return status === "active" || isBlockedStatus(status);
+}
+
+/**
+ * Finds the nearest non-overlapping card top-left position around `center` on the canvas grid.
+ */
+export function findNearestFreeSlot(
+  center: { x: number; y: number },
+  occupied: ReadonlyArray<{ x: number; y: number }>,
+): { x: number; y: number } {
+  const base = {
+    x: Math.round(center.x - CANVAS_CARD_W / 2),
+    y: Math.round(center.y - CANVAS_CARD_H / 2),
+  };
+  const collides = (cand: { x: number; y: number }): boolean =>
+    occupied.some(
+      (other) =>
+        Math.abs(cand.x - other.x) < CANVAS_CARD_W + 24 &&
+        Math.abs(cand.y - other.y) < CANVAS_CARD_H + 24,
+    );
+
+  if (!collides(base)) {
+    return base;
+  }
+
+  for (let r = 1; r <= 10; r += 1) {
+    const offsets: Array<{ dx: number; dy: number; dist: number }> = [];
+    for (let dx = -r; dx <= r; dx += 1) {
+      for (let dy = -r; dy <= r; dy += 1) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+        offsets.push({ dx, dy, dist: dx * dx + dy * dy });
+      }
+    }
+    offsets.sort((a, b) => a.dist - b.dist || a.dy - b.dy || a.dx - b.dx);
+    for (const { dx, dy } of offsets) {
+      const cand = {
+        x: Math.round(base.x + dx * CANVAS_COL_STEP),
+        y: Math.round(base.y + dy * CANVAS_ROW_STEP),
+      };
+      if (!collides(cand)) {
+        return cand;
+      }
+    }
+  }
+
+  return {
+    x: Math.round(base.x + CANVAS_COL_STEP),
+    y: base.y,
+  };
+}
+
+/**
+ * Resolves card coordinates for `visibleAgents`, anchoring subagents tightly to the right of
+ * their parent in compact columns of up to 3 rows (unless explicitly dragged/pinned).
+ */
+export function resolveCanvasPositions(
+  visibleAgents: AgentNode[],
+  canvasNodes: Record<string, CanvasNodeState>,
+  draftPositions: Record<string, { x: number; y: number }>,
+): Record<string, { x: number; y: number }> {
+  const visibleIds = new Set(visibleAgents.map((a) => a.id));
+  const childrenByParent = new Map<string, AgentNode[]>();
+  const roots: AgentNode[] = [];
+
+  for (const agent of visibleAgents) {
+    if (agent.parent_id && visibleIds.has(agent.parent_id)) {
+      const bucket = childrenByParent.get(agent.parent_id) ?? [];
+      bucket.push(agent);
+      childrenByParent.set(agent.parent_id, bucket);
+    } else {
+      roots.push(agent);
+    }
+  }
+
+  const auto = computeAutoLayout(visibleAgents);
+  const out: Record<string, { x: number; y: number }> = {};
+
+  function placeChildren(parentId: string, parentPos: { x: number; y: number }, visited: Set<string>): void {
+    const children = childrenByParent.get(parentId);
+    if (!children || children.length === 0) return;
+    const sorted = children.slice().sort((a, b) => {
+      const aLive = isLiveWorkingStatus(a.status) ? 0 : 1;
+      const bLive = isLiveWorkingStatus(b.status) ? 0 : 1;
+      return aLive - bLive || b.updated_at_ms - a.updated_at_ms || a.id.localeCompare(b.id);
+    });
+
+    sorted.forEach((child, idx) => {
+      if (visited.has(child.id)) return;
+      visited.add(child.id);
+      const col = Math.floor(idx / 3);
+      const row = idx % 3;
+      const rowsInCol = Math.min(3, sorted.length - col * 3);
+      const anchored = {
+        x: Math.round(parentPos.x + CANVAS_COL_STEP * (1 + col)),
+        y: Math.round(parentPos.y + (row - (rowsInCol - 1) / 2) * CANVAS_ROW_STEP),
+      };
+      const draft = draftPositions[child.id];
+      const saved = canvasNodes[child.id];
+      const resolved = draft
+        ? draft
+        : saved && saved.pinned && (saved.x !== 0 || saved.y !== 0)
+          ? { x: saved.x, y: saved.y }
+          : anchored;
+      out[child.id] = resolved;
+      placeChildren(child.id, resolved, visited);
+    });
+  }
+
+  const visited = new Set<string>();
+  for (const root of roots) {
+    if (visited.has(root.id)) continue;
+    visited.add(root.id);
+    const draft = draftPositions[root.id];
+    const saved = canvasNodes[root.id];
+    const pos = draft
+      ? draft
+      : saved && (saved.x !== 0 || saved.y !== 0)
+        ? { x: saved.x, y: saved.y }
+        : (auto[root.id] ?? { x: 80, y: 60 });
+    out[root.id] = pos;
+    placeChildren(root.id, pos, visited);
+  }
+
+  for (const agent of visibleAgents) {
+    if (!out[agent.id]) {
+      out[agent.id] = draftPositions[agent.id] ?? auto[agent.id] ?? { x: 80, y: 60 };
+    }
+  }
+  return out;
+}
+
+/**
  * Dashboard sidebar inclusion rule:
  * Keeps active/live/idle/blocked agents, explicitly pinned (non-hidden) sessions,
  * and agents carrying unacknowledged alerts. Completed/stopped history lives in `Historial`.
@@ -193,6 +358,18 @@ export function isDashboardActiveAgent(
     Boolean(layout?.pinned && !layout?.hidden) ||
     unackedAgentIds.has(agent.id)
   );
+}
+
+/**
+ * Left sidebar rule: strictly root/principal agents (`!agent.parent_id`) that are active,
+ * explicitly pinned, or carry an open alert. Subagents are shown linked to their parent on the grid.
+ */
+export function isRootSidebarAgent(
+  agent: AgentNode,
+  layout: CanvasNodeState | undefined,
+  unackedAgentIds: ReadonlySet<string>,
+): boolean {
+  return !agent.parent_id && isDashboardActiveAgent(agent, layout, unackedAgentIds);
 }
 
 /**
@@ -233,7 +410,7 @@ export function computeAutoLayout(agents: AgentNode[]): Record<string, { x: numb
 
   const positions: Record<string, { x: number; y: number }> = {};
   const COL_W = 340;
-  const ROW_H = 260;
+  const ROW_H = 220;
   const GRID_COLS = 3;
   let nextLeafRow = 0;
 

@@ -275,6 +275,7 @@ impl ProcessMonitorAdapter {
                 current_url: None,
                 blocked_reason: None,
                 steps: Vec::new(),
+                task_history: Vec::new(),
                 action_count: 0,
                 current_tool: None,
                 token_usage: TokenUsage::default(),

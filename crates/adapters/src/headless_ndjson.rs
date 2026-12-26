@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use acc_core::model::{
     AgentNode, AgentRole, AgentStatus, EventKind, NormalizedEvent, ProviderKind, QuotaBucket,
-    StepItem, StepStatus, TokenUsage, ToolActivity, is_safe_http_url,
+    StepItem, StepStatus, TaskRecord, TokenUsage, ToolActivity, is_safe_http_url,
 };
 use acc_core::policy::{Clock, HeadlessSourceConfig, SystemClock};
 use acc_core::scrub::SecretScrubber;
@@ -158,6 +158,18 @@ fn handle_init(
         .and_then(Value::as_str)
         .map(|cwd| scrubber.scrub_text(cwd));
 
+    let task_summary = state.cwd.clone().map(|cwd| format!("Session in {cwd}"));
+    let task_history = task_summary
+        .clone()
+        .map(|summary| {
+            vec![TaskRecord {
+                summary,
+                started_at_ms: now_ms,
+                completed_at_ms: None,
+                status: StepStatus::InProgress,
+            }]
+        })
+        .unwrap_or_default();
     let node = AgentNode {
         id: state.agent_id.clone(),
         parent_id: None,
@@ -165,11 +177,12 @@ fn handle_init(
         role: AgentRole::Coordinator,
         provider: ProviderKind::HeadlessNdjson,
         status: AgentStatus::Active,
-        current_task: state.cwd.clone().map(|cwd| format!("Session in {cwd}")),
+        current_task: task_summary,
         current_file: None,
         current_url: None,
         blocked_reason: None,
         steps: Vec::new(),
+        task_history,
         action_count: state.action_count,
         current_tool: None,
         token_usage: state.token_usage,
@@ -256,6 +269,7 @@ fn handle_step_update(
                 current_url: None,
                 blocked_reason: None,
                 steps: Vec::new(),
+                task_history: Vec::new(),
                 action_count: 0,
                 current_tool: None,
                 token_usage: TokenUsage::default(),

@@ -89,6 +89,13 @@ pub struct AgentIdArgs {
     pub agent_id: String,
 }
 
+/// Parameters for `get_subagents`.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ParentIdArgs {
+    /// Parent agent identifier.
+    pub parent_id: String,
+}
+
 /// Parameters for `get_timeline`.
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TimelineArgs {
@@ -263,6 +270,17 @@ impl McpProxy {
         self.forward_json(IpcOp::GetTimeline {
             agent_id: args.agent_id,
             limit: args.limit.unwrap_or(50),
+        })
+        .await
+    }
+
+    #[tool(description = "List subagents belonging to a parent agent (active and completed).")]
+    async fn get_subagents(
+        &self,
+        Parameters(args): Parameters<ParentIdArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.forward_json(IpcOp::GetSubagents {
+            parent_id: args.parent_id,
         })
         .await
     }

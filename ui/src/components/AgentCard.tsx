@@ -1,6 +1,5 @@
 import { formatDuration, formatTokens, roleLabel, statusLabel } from "../format.js";
-import { isSafeHttpUrl, safeText } from "../security.js";
-import { isBlockedStatus, isTerminalStatus } from "../state.js";
+import { isOpenAlert, isBlockedStatus, isTerminalStatus } from "../state.js";
 import type { AgentNode, Alert } from "../types.js";
 
 interface AgentCardProps {
@@ -11,12 +10,16 @@ interface AgentCardProps {
   selected: boolean;
   compact?: boolean;
   depth?: number;
+  activeSubagentsCount?: number;
+  completedSubagentsCount?: number;
+  subagentsExpanded?: boolean;
+  loadingSubagents?: boolean;
   position?: { x: number; y: number };
   onDragStart?: (agentId: string, clientX: number, clientY: number) => void;
+  onToggleSubagents?: (parentId: string) => void;
   onInspect: (agent: AgentNode) => void;
   onRequestStop: (agent: AgentNode) => void;
   onTogglePin: (agentId: string) => void;
-  onOpenExternal: (url: string) => void;
 }
 
 export function AgentCard({
@@ -27,18 +30,22 @@ export function AgentCard({
   selected,
   compact = false,
   depth = 0,
+  activeSubagentsCount = 0,
+  completedSubagentsCount = 0,
+  subagentsExpanded = false,
+  loadingSubagents = false,
   position,
   onDragStart,
+  onToggleSubagents,
   onInspect,
   onRequestStop,
   onTogglePin,
-  onOpenExternal,
 }: AgentCardProps) {
   const endMs = agent.completed_at_ms ?? nowMs;
   const elapsedMs = Math.max(0, endMs - agent.started_at_ms);
   const blocked = isBlockedStatus(agent.status);
   const terminal = isTerminalStatus(agent.status);
-  const unackedCount = alerts.filter((a) => a.agent_id === agent.id && !a.acknowledged).length;
+  const unackedCount = alerts.filter((a) => a.agent_id === agent.id && isOpenAlert(a)).length;
 
   const hasSteps = agent.steps.length > 0;
   const doneSteps = hasSteps
@@ -55,8 +62,6 @@ export function AgentCard({
   const radius = 15;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - progressRatio);
-
-  const safeUrl = isSafeHttpUrl(agent.current_url) ? agent.current_url : null;
   const canStop = agent.process !== null && !terminal;
 
   const style = compact
@@ -96,49 +101,33 @@ export function AgentCard({
         </span>
       </div>
 
-      <div class="card-body">
-        <div class="card-row">
-          <span class="row-label">Tarea</span>
-          <span class="row-value" title={agent.current_task ?? ""}>
-            {safeText(agent.current_task, "Sin tarea reportada")}
-          </span>
+      {blocked && agent.blocked_reason && (
+        <div class="blocked-banner" role="status">
+          {agent.blocked_reason}
         </div>
+      )}
 
-        <div class="card-row">
-          <span class="row-label">Archivo</span>
-          <span class="row-value mono" title={agent.current_file ?? ""}>
-            {safeText(agent.current_file)}
-          </span>
-        </div>
-
-        <div class="card-row">
-          <span class="row-label">Web</span>
-          {safeUrl ? (
-            <a
-              class="row-link mono"
-              href={safeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={(e) => {
-                e.preventDefault();
-                onOpenExternal(safeUrl);
-              }}
+      {!agent.parent_id && (activeSubagentsCount > 0 || completedSubagentsCount > 0) && (
+        <div class="subagent-chip-row">
+          {activeSubagentsCount > 0 && (
+            <span class="role-badge">{activeSubagentsCount} subagente(s) activo(s)</span>
+          )}
+          {completedSubagentsCount > 0 && onToggleSubagents && (
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              disabled={loadingSubagents}
+              onClick={() => onToggleSubagents(agent.id)}
             >
-              {safeUrl}
-            </a>
-          ) : (
-            <span class="row-value muted">
-              {agent.current_url ? "URL bloqueada por política" : "-"}
-            </span>
+              {loadingSubagents
+                ? "Cargando..."
+                : subagentsExpanded
+                  ? "Ocultar completados"
+                  : `Ver ${completedSubagentsCount} completado(s)`}
+            </button>
           )}
         </div>
-
-        {blocked && agent.blocked_reason && (
-          <div class="blocked-banner" role="status">
-            {agent.blocked_reason}
-          </div>
-        )}
-      </div>
+      )}
 
       <div class="card-metrics">
         <div class="ring-cluster">
@@ -188,23 +177,20 @@ export function AgentCard({
           type="button"
           class={`btn btn-ghost ${pinned ? "is-pinned" : ""}`}
           onClick={() => onTogglePin(agent.id)}
-          title="Fijar en lienzo (sobrevive higiene de 2h)"
+          title="Fijar en lienzo"
         >
-          {pinned ? "Fijado" : "Fijar en lienzo"}
+          {pinned ? "Fijado" : "Fijar"}
         </button>
-        <button
-          type="button"
-          class="btn btn-danger"
-          disabled={!canStop}
-          onClick={() => onRequestStop(agent)}
-          title={
-            canStop
-              ? "Interrumpir proceso monitoreado (requiere confirmación HITL)"
-              : "Sin proceso activo monitoreado"
-          }
-        >
-          Interrumpir
-        </button>
+        {canStop && (
+          <button
+            type="button"
+            class="btn btn-danger"
+            onClick={() => onRequestStop(agent)}
+            title="Interrumpir proceso monitoreado (requiere confirmación HITL)"
+          >
+            Interrumpir
+          </button>
+        )}
       </div>
     </article>
   );

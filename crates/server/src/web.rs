@@ -86,6 +86,11 @@ struct TimelineQuery {
 }
 
 #[derive(Debug, Deserialize)]
+struct SubagentsQuery {
+    parent_id: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct StopRequest {
     agent_id: String,
     reason: String,
@@ -125,6 +130,7 @@ pub fn build_web_router(state: WebState) -> Router {
         .route("/api/history", get(history_handler))
         .route("/api/audit", get(audit_handler))
         .route("/api/timeline", get(timeline_handler))
+        .route("/api/subagents", get(subagents_handler))
         .route("/api/actions/stop", post(stop_handler))
         .route("/api/actions/launch", post(launch_handler))
         .route("/api/actions/ack", post(ack_handler))
@@ -395,8 +401,23 @@ async fn timeline_handler(
     match state
         .service
         .get_timeline(&query.agent_id, query.limit.unwrap_or(50))
+        .await
     {
         Ok(events) => Json(events).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn subagents_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<SubagentsQuery>,
+) -> Response {
+    if !has_valid_session(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    match state.service.get_subagents(&query.parent_id).await {
+        Ok(items) => Json(items).into_response(),
         Err(err) => error_response(err),
     }
 }

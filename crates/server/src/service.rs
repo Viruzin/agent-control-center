@@ -3,16 +3,14 @@
 //! Core daemon orchestration: CSPRNG nonce/cookie auth (`subtle` + `zeroize`), anti-TOCTOU
 //! control execution, append-only auditing, adapter supervision, and IPC dispatch.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use acc_adapters::AgentSourceAdapter;
 use acc_adapters::antigravity_transcript::{AntigravityTranscriptAdapter, TranscriptAdapterConfig};
 use acc_adapters::headless_ndjson::{HeadlessAdapterConfig, HeadlessNdjsonAdapter, poll_agy_usage};
-use acc_adapters::process_monitor::{
-    ProcessMonitorAdapter, ProcessMonitorConfig, SysinfoProcessSource,
-};
+use acc_adapters::process_monitor::SysinfoProcessSource;
 use acc_core::model::{
     AgentNode, AgentStatus, Alert, CanvasNodeState, EventKind, NormalizedEvent, ProcessIdentity,
     ProviderKind,
@@ -363,10 +361,14 @@ impl DaemonService {
                 let agents = self.list_agents()?;
                 to_json(&agents)
             }
-            IpcOp::GetAgentDetail { agent_id } => self.get_agent_detail(&agent_id),
+            IpcOp::GetAgentDetail { agent_id } => self.get_agent_detail(&agent_id).await,
             IpcOp::GetTimeline { agent_id, limit } => {
-                let events = self.get_timeline(&agent_id, limit)?;
+                let events = self.get_timeline(&agent_id, limit).await?;
                 to_json(&events)
+            }
+            IpcOp::GetSubagents { parent_id } => {
+                let items = self.get_subagents(&parent_id).await?;
+                to_json(&items)
             }
             IpcOp::GetAlerts {
                 only_unacked,
@@ -411,7 +413,8 @@ impl DaemonService {
         }
     }
 
-    /// Returns a snapshot of active/non-terminal live agents.
+    /// Returns a snapshot of active/non-terminal real agents (excluding OS `process_monitor`
+    /// rows).
     pub fn list_agents(&self) -> Result<Vec<AgentNode>, ServerError> {
         let all = self
             .store
@@ -419,29 +422,42 @@ impl DaemonService {
             .map_err(|err| ServerError::Store(err.to_string()))?;
         Ok(all
             .into_iter()
-            .filter(|a| !matches!(a.status, AgentStatus::Completed | AgentStatus::Stopped))
+            .filter(|a| {
+                a.provider != ProviderKind::ProcessMonitor
+                    && !matches!(a.status, AgentStatus::Completed | AgentStatus::Stopped)
+            })
             .collect())
     }
 
-    /// Returns full detail and recent scrubbed events for `agent_id`.
-    pub fn get_agent_detail(&self, agent_id: &str) -> Result<Value, ServerError> {
+    /// Returns full detail and recent scrubbed events for `agent_id` (falling back to SQLite for
+    /// archived sessions).
+    pub async fn get_agent_detail(&self, agent_id: &str) -> Result<Value, ServerError> {
         let agents = self
             .store
             .list_live_agents()
             .map_err(|err| ServerError::Store(err.to_string()))?;
-        let node = agents
-            .into_iter()
-            .find(|a| a.id == agent_id)
-            .ok_or_else(|| ServerError::NotFound(format!("agent '{agent_id}' not found")))?;
-        let events = self.get_timeline(agent_id, 50)?;
+        let found = agents.into_iter().find(|a| a.id == agent_id);
+        let node = match found {
+            Some(n) => n,
+            None => self
+                .store
+                .get_sessions_by_ids(&[agent_id.to_owned()])
+                .await
+                .map_err(|err| ServerError::Store(err.to_string()))?
+                .into_iter()
+                .find(|n| n.provider != ProviderKind::ProcessMonitor)
+                .ok_or_else(|| ServerError::NotFound(format!("agent '{agent_id}' not found")))?,
+        };
+        let events = self.get_timeline(agent_id, 50).await?;
         Ok(json!({
             "agent": node,
             "recent_events": events,
         }))
     }
 
-    /// Returns up to `limit` recent scrubbed events buffered for `agent_id`.
-    pub fn get_timeline(
+    /// Returns up to `limit` recent scrubbed events buffered for `agent_id`, falling back to
+    /// SQLite when the in-memory ring buffer is empty (e.g., after daemon restart).
+    pub async fn get_timeline(
         &self,
         agent_id: &str,
         limit: usize,
@@ -451,11 +467,52 @@ impl DaemonService {
             .store
             .recent_agent_events(agent_id)
             .map_err(|err| ServerError::Store(err.to_string()))?;
+        if events.is_empty() {
+            events = self
+                .store
+                .list_agent_events_persisted(agent_id, capped)
+                .await
+                .map_err(|err| ServerError::Store(err.to_string()))?;
+        }
         if events.len() > capped {
             let drain = events.len().saturating_sub(capped);
             let _ = events.drain(..drain);
         }
         Ok(events)
+    }
+
+    /// Lists child subagents (active and completed, excluding OS `process_monitor` rows) linked
+    /// to `parent_id`, merging in-memory state with SQLite snapshots.
+    pub async fn get_subagents(&self, parent_id: &str) -> Result<Vec<AgentNode>, ServerError> {
+        let mut by_id: HashMap<String, AgentNode> = HashMap::new();
+        let persisted = self
+            .store
+            .list_children_by_parent(parent_id, 100)
+            .await
+            .map_err(|err| ServerError::Store(err.to_string()))?;
+        for node in persisted {
+            if node.provider != ProviderKind::ProcessMonitor {
+                by_id.insert(node.id.clone(), node);
+            }
+        }
+        let live = self
+            .store
+            .list_live_agents()
+            .map_err(|err| ServerError::Store(err.to_string()))?;
+        for node in live {
+            if node.provider != ProviderKind::ProcessMonitor
+                && node.parent_id.as_deref() == Some(parent_id)
+            {
+                by_id.insert(node.id.clone(), node);
+            }
+        }
+        let mut out: Vec<AgentNode> = by_id.into_values().collect();
+        out.sort_by(|a, b| {
+            b.updated_at_ms
+                .cmp(&a.updated_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(out)
     }
 
     /// Lists persisted alerts ordered newest-first.
@@ -758,16 +815,17 @@ impl DaemonService {
             .collect();
         let unacked_agent_ids: HashSet<String> = alerts
             .iter()
-            .filter(|a| !a.acknowledged)
+            .filter(|a| !a.acknowledged && !a.resolved)
             .filter_map(|a| a.agent_id.clone())
             .collect();
 
         let mut dashboard_agents: Vec<AgentNode> = all_agents
             .into_iter()
             .filter(|a| {
-                !matches!(a.status, AgentStatus::Completed | AgentStatus::Stopped)
-                    || pinned_ids.contains(&a.id)
-                    || unacked_agent_ids.contains(&a.id)
+                a.provider != ProviderKind::ProcessMonitor
+                    && (!matches!(a.status, AgentStatus::Completed | AgentStatus::Stopped)
+                        || pinned_ids.contains(&a.id)
+                        || unacked_agent_ids.contains(&a.id))
             })
             .collect();
         let present_ids: HashSet<String> = dashboard_agents.iter().map(|a| a.id.clone()).collect();
@@ -779,8 +837,18 @@ impl DaemonService {
         if !missing_pinned.is_empty()
             && let Ok(restored) = self.store.get_sessions_by_ids(&missing_pinned).await
         {
-            dashboard_agents.extend(restored);
+            dashboard_agents.extend(
+                restored
+                    .into_iter()
+                    .filter(|a| a.provider != ProviderKind::ProcessMonitor),
+            );
         }
+
+        let subagent_counts = self
+            .store
+            .count_children_by_parent()
+            .await
+            .unwrap_or_default();
 
         let quotas = self
             .store
@@ -792,6 +860,7 @@ impl DaemonService {
             "events": events,
             "last_seq": last_seq,
             "agents": dashboard_agents,
+            "subagent_counts": subagent_counts,
             "alerts": alerts,
             "canvas_nodes": canvas_nodes,
             "quotas": quotas,
@@ -950,41 +1019,33 @@ impl DaemonService {
             Err(err) => warn!(error = %err, "failed to initialize AntigravityTranscriptAdapter"),
         }
 
-        if !self.allowlist.watched_sources.process_names.is_empty() {
-            let proc_cfg =
-                ProcessMonitorConfig::new(self.allowlist.watched_sources.process_names.clone());
-            match ProcessMonitorAdapter::new(proc_cfg) {
-                Ok(adapter) => {
-                    let tx = event_tx.clone();
-                    let ct = cancel.clone();
-                    adapter_tasks.spawn(async move {
-                        if let Err(err) = adapter.run(tx, ct).await {
-                            warn!(adapter = adapter.name(), error = %err, "process monitor stopped");
-                        }
-                    });
-                }
-                Err(err) => warn!(error = %err, "failed to initialize ProcessMonitorAdapter"),
-            }
-        }
-
         drop(event_tx);
 
         let svc = Arc::clone(self);
         tokio::spawn(async move {
             match svc
                 .store
-                .prune_non_matching_process_sessions(
-                    &svc.allowlist.watched_sources.process_names,
-                    svc.now_ms(),
-                )
+                .prune_all_process_monitor_sessions(svc.now_ms())
                 .await
             {
                 Ok(removed) if removed > 0 => {
-                    info!(removed, "pruned legacy non-agent process sessions");
+                    info!(
+                        removed,
+                        "pruned OS process_monitor rows from agent_sessions"
+                    );
                 }
                 Ok(_) => {}
                 Err(err) => {
-                    warn!(error = %err, "failed to prune legacy non-agent process sessions");
+                    warn!(error = %err, "failed to prune process_monitor sessions");
+                }
+            }
+            match svc.store.resolve_orphaned_alerts(svc.now_ms()).await {
+                Ok(resolved) if resolved > 0 => {
+                    info!(resolved, "auto-resolved orphaned alerts at startup");
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    warn!(error = %err, "failed to auto-resolve orphaned alerts");
                 }
             }
 
@@ -1060,26 +1121,29 @@ impl DaemonService {
         }
 
         if kind_updates_lifecycle {
-            if matches!(
-                node.status,
-                AgentStatus::Completed | AgentStatus::Stopped | AgentStatus::Idle
-            ) {
+            if matches!(node.status, AgentStatus::Completed | AgentStatus::Stopped) {
                 for rule_id in ["step_timeout", "auth_blocked", "consecutive_errors"] {
-                    if let Err(err) = self
-                        .store
-                        .resolve_alerts_by_rule(&node.id, rule_id, now_ms)
-                        .await
-                    {
-                        warn!(agent_id = %node.id, rule_id, error = %err, "failed to resolve stale alerts");
-                    }
+                    self.resolve_rule_and_broadcast(&node.id, rule_id, now_ms, "Sesión finalizada")
+                        .await;
                 }
-            } else if node.status == AgentStatus::Active
-                && let Err(err) = self
-                    .store
-                    .resolve_alerts_by_rule(&node.id, "auth_blocked", now_ms)
-                    .await
-            {
-                warn!(agent_id = %node.id, error = %err, "failed to resolve recovered auth_blocked alert");
+            } else if node.status == AgentStatus::Idle {
+                for rule_id in ["step_timeout", "auth_blocked", "consecutive_errors"] {
+                    self.resolve_rule_and_broadcast(
+                        &node.id,
+                        rule_id,
+                        now_ms,
+                        "Agente inactivo sin bloqueo",
+                    )
+                    .await;
+                }
+            } else if node.status == AgentStatus::Active {
+                self.resolve_rule_and_broadcast(
+                    &node.id,
+                    "auth_blocked",
+                    now_ms,
+                    "Agente recuperado en estado Activo",
+                )
+                .await;
             }
         }
 
@@ -1088,6 +1152,42 @@ impl DaemonService {
             Err(_) => return,
         };
         self.persist_verifier_actions(actions, now_ms).await;
+    }
+
+    async fn resolve_rule_and_broadcast(
+        &self,
+        agent_id: &str,
+        rule_id: &str,
+        now_ms: i64,
+        reason: &str,
+    ) {
+        match self
+            .store
+            .resolve_alerts_by_rule(agent_id, rule_id, now_ms, reason)
+            .await
+        {
+            Ok(changed) if changed > 0 => {
+                let event = NormalizedEvent {
+                    seq: 0,
+                    timestamp_ms: now_ms,
+                    provider: ProviderKind::External("verifier".to_owned()),
+                    agent_id: agent_id.to_owned(),
+                    kind: EventKind::AlertResolved {
+                        agent_id: Some(agent_id.to_owned()),
+                        rule_id: rule_id.to_owned(),
+                        resolved_at_ms: now_ms,
+                        reason: reason.to_owned(),
+                    },
+                };
+                if let Err(err) = self.store.record_event(event).await {
+                    warn!(agent_id, rule_id, error = %err, "failed to broadcast AlertResolved");
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                warn!(agent_id, rule_id, error = %err, "failed to resolve alerts");
+            }
+        }
     }
 
     async fn run_verifier_tick(&self) {
@@ -1111,18 +1211,13 @@ impl DaemonService {
                     }
                 }
                 VerifierAction::Resolved { agent_id, rule_id } => {
-                    if let Err(err) = self
-                        .store
-                        .resolve_alerts_by_rule(&agent_id, rule_id, now_ms)
-                        .await
-                    {
-                        warn!(
-                            agent_id = %agent_id,
-                            rule_id = %rule_id,
-                            error = %err,
-                            "failed to mark verifier alert resolved"
-                        );
-                    }
+                    self.resolve_rule_and_broadcast(
+                        &agent_id,
+                        rule_id,
+                        now_ms,
+                        "Condición despejada por el verificador",
+                    )
+                    .await;
                 }
             }
         }

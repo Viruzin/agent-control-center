@@ -245,6 +245,7 @@ impl DeterministicVerifier {
             | EventKind::TokenUsageUpdated { .. }
             | EventKind::QuotaUpdated { .. }
             | EventKind::AlertRaised { .. }
+            | EventKind::AlertResolved { .. }
             | EventKind::LogLine { .. } => {}
         }
 
@@ -558,6 +559,9 @@ impl DeterministicVerifier {
                     created_at_ms: now_ms,
                     acknowledged: false,
                     acknowledged_at_ms: None,
+                    resolved: false,
+                    resolved_at_ms: None,
+                    resolution_reason: None,
                 }));
             }
         } else if entry.active && cleared {
@@ -610,6 +614,7 @@ mod tests {
             current_url: None,
             blocked_reason: None,
             steps: Vec::new(),
+            task_history: Vec::new(),
             action_count: 1,
             current_tool: None,
             token_usage: TokenUsage::default(),

@@ -1,20 +1,34 @@
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { roleLabel, statusLabel } from "../format.js";
-import { computeAutoLayout, isDashboardActiveAgent, isVisibleOnCanvas } from "../state.js";
-import type { AgentNode, Alert, CanvasNodeState } from "../types.js";
+import {
+  CANVAS_CARD_H,
+  CANVAS_CARD_W,
+  findNearestFreeSlot,
+  isLiveWorkingStatus,
+  isOpenAlert,
+  isRootSidebarAgent,
+  isVisibleOnCanvas,
+  resolveCanvasPositions,
+} from "../state.js";
+import type { AgentNode, Alert, CanvasNodeState, SubagentCount } from "../types.js";
 import { AgentCard } from "./AgentCard.js";
 
 interface CanvasViewProps {
   agents: AgentNode[];
+  subagentCounts: Record<string, SubagentCount>;
+  subagentsByParent: Record<string, AgentNode[]>;
+  expandedParents: Record<string, boolean>;
+  loadingSubagentsFor: string | null;
   alerts: Alert[];
   canvasNodes: Record<string, CanvasNodeState>;
   nowMs: number;
   selectedAgentId: string | null;
   compact: boolean;
+  pendingFocusTarget?: { agentId: string; seq: number } | null;
   onInspect: (agent: AgentNode) => void;
   onRequestStop: (agent: AgentNode) => void;
   onUpdateLayout: (nodes: CanvasNodeState[]) => void;
-  onOpenExternal: (url: string) => void;
+  onToggleSubagents: (parentId: string) => void;
   onOpenHistory?: () => void;
 }
 
@@ -25,29 +39,40 @@ interface ViewBox {
   h: number;
 }
 
-const CARD_W = 296;
-const CARD_H = 228;
+const CARD_W = CANVAS_CARD_W;
+const CARD_H = CANVAS_CARD_H;
 const DEFAULT_VB: ViewBox = { x: 0, y: 0, w: 1200, h: 720 };
 
 export function CanvasView({
   agents,
+  subagentCounts,
+  subagentsByParent,
+  expandedParents,
+  loadingSubagentsFor,
   alerts,
   canvasNodes,
   nowMs,
   selectedAgentId,
   compact,
+  pendingFocusTarget,
   onInspect,
   onRequestStop,
   onUpdateLayout,
-  onOpenExternal,
+  onToggleSubagents,
   onOpenHistory,
 }: CanvasViewProps) {
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 1200, height: 720 });
   const [viewBox, setViewBox] = useState<ViewBox>(DEFAULT_VB);
+  // Lock SVG viewBox height to the live container aspect ratio so Bezier edges and HTML cards share an exact uniform scale.
+  const renderedVbH = viewBox.w * (stageSize.height / Math.max(1, stageSize.width));
   const [search, setSearch] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [draftPositions, setDraftPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const hasInitialFitRef = useRef(false);
+  const lastHandledFocusSeqRef = useRef(0);
+  const pendingFrameParentRef = useRef<string | null>(null);
+  const pendingResetFitRef = useRef(false);
 
   const dragRef = useRef<{
     kind: "pan" | "card";
@@ -77,40 +102,56 @@ export function CanvasView({
   const unackedAgentIds = useMemo(() => {
     const set = new Set<string>();
     for (const alert of alerts) {
-      if (!alert.acknowledged && alert.agent_id) {
+      if (isOpenAlert(alert) && alert.agent_id) {
         set.add(alert.agent_id);
       }
     }
     return set;
   }, [alerts]);
 
-  const visibleAgents = useMemo(
-    () =>
-      agents.filter((agent) =>
-        isVisibleOnCanvas(agent, canvasNodes[agent.id], unackedAgentIds, nowMs),
-      ),
-    [agents, canvasNodes, unackedAgentIds, nowMs],
-  );
+  const visibleAgents = useMemo(() => {
+    const byId = new Map<string, AgentNode>();
+    const visibleRootIds = new Set<string>();
 
-  const autoPositions = useMemo(() => computeAutoLayout(visibleAgents), [visibleAgents]);
-
-  const resolvedPositions = useMemo(() => {
-    const out: Record<string, { x: number; y: number }> = {};
-    for (const agent of visibleAgents) {
-      const draft = draftPositions[agent.id];
-      if (draft) {
-        out[agent.id] = draft;
-        continue;
-      }
-      const saved = canvasNodes[agent.id];
-      if (saved && (saved.x !== 0 || saved.y !== 0)) {
-        out[agent.id] = { x: saved.x, y: saved.y };
-      } else {
-        out[agent.id] = autoPositions[agent.id] ?? { x: 80, y: 60 };
+    for (const agent of agents) {
+      if (!agent.parent_id && isVisibleOnCanvas(agent, canvasNodes[agent.id], unackedAgentIds, nowMs)) {
+        byId.set(agent.id, agent);
+        visibleRootIds.add(agent.id);
       }
     }
-    return out;
-  }, [visibleAgents, draftPositions, canvasNodes, autoPositions]);
+    // Always display genuinely active/blocked subagents connected to their visible parent root.
+    for (const agent of agents) {
+      if (
+        agent.parent_id &&
+        visibleRootIds.has(agent.parent_id) &&
+        isLiveWorkingStatus(agent.status) &&
+        !canvasNodes[agent.id]?.hidden
+      ) {
+        byId.set(agent.id, agent);
+      } else if (
+        agent.parent_id &&
+        !visibleRootIds.has(agent.parent_id) &&
+        isVisibleOnCanvas(agent, canvasNodes[agent.id], unackedAgentIds, nowMs)
+      ) {
+        byId.set(agent.id, agent);
+      }
+    }
+    // When a parent root is expanded, show all fetched completed subagents (even if previously hidden).
+    for (const rootId of visibleRootIds) {
+      if (!expandedParents[rootId]) continue;
+      for (const child of subagentsByParent[rootId] ?? []) {
+        if (!byId.has(child.id)) {
+          byId.set(child.id, child);
+        }
+      }
+    }
+    return Array.from(byId.values());
+  }, [agents, canvasNodes, unackedAgentIds, nowMs, expandedParents, subagentsByParent]);
+
+  const resolvedPositions = useMemo(
+    () => resolveCanvasPositions(visibleAgents, canvasNodes, draftPositions),
+    [visibleAgents, canvasNodes, draftPositions],
+  );
 
   const visibleIds = useMemo(() => new Set(visibleAgents.map((a) => a.id)), [visibleAgents]);
 
@@ -156,7 +197,7 @@ export function CanvasView({
       }
     };
     return agents
-      .filter((a) => isDashboardActiveAgent(a, canvasNodes[a.id], unackedAgentIds))
+      .filter((a) => isRootSidebarAgent(a, canvasNodes[a.id], unackedAgentIds))
       .sort(
         (a, b) =>
           rank(a.status) - rank(b.status) ||
@@ -164,6 +205,16 @@ export function CanvasView({
           a.id.localeCompare(b.id),
       );
   }, [agents, canvasNodes, unackedAgentIds]);
+
+  const activeSubagentsByParent = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const agent of agents) {
+      if (agent.parent_id && isLiveWorkingStatus(agent.status)) {
+        counts[agent.parent_id] = (counts[agent.parent_id] ?? 0) + 1;
+      }
+    }
+    return counts;
+  }, [agents]);
 
   const filteredSidebarAgents = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -178,8 +229,11 @@ export function CanvasView({
     );
   }, [sidebarAgents, search]);
 
-  function fitToView(): void {
-    if (visibleAgents.length === 0) {
+  function fitToView(targetIds?: ReadonlyArray<string>): void {
+    const targets = targetIds
+      ? visibleAgents.filter((a) => targetIds.includes(a.id))
+      : visibleAgents;
+    if (targets.length === 0) {
       setViewBox({ x: 0, y: 0, w: stageSize.width, h: stageSize.height });
       return;
     }
@@ -187,7 +241,7 @@ export function CanvasView({
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
-    for (const agent of visibleAgents) {
+    for (const agent of targets) {
       const pos = resolvedPositions[agent.id] ?? { x: 0, y: 0 };
       minX = Math.min(minX, pos.x);
       minY = Math.min(minY, pos.y);
@@ -195,8 +249,10 @@ export function CanvasView({
       maxY = Math.max(maxY, pos.y + CARD_H);
     }
     const pad = 64;
-    const contentW = Math.max(480, maxX - minX + pad * 2);
-    const contentH = Math.max(360, maxY - minY + pad * 2);
+    const rawW = maxX - minX + pad * 2;
+    const rawH = maxY - minY + pad * 2;
+    const contentW = Math.max(stageSize.width * 0.9, rawW);
+    const contentH = Math.max(stageSize.height * 0.9, rawH);
     const aspect = stageSize.width / Math.max(1, stageSize.height);
     let w = contentW;
     let h = contentH;
@@ -208,6 +264,120 @@ export function CanvasView({
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
     setViewBox({ x: cx - w / 2, y: cy - h / 2, w, h });
+  }
+
+  useEffect(() => {
+    if (!compact && visibleAgents.length > 0 && !hasInitialFitRef.current) {
+      hasInitialFitRef.current = true;
+      fitToView();
+    }
+  }, [compact, visibleAgents.length, stageSize.width, stageSize.height]);
+
+  useEffect(() => {
+    if (pendingResetFitRef.current && !compact && visibleAgents.length > 0) {
+      pendingResetFitRef.current = false;
+      fitToView();
+    }
+  }, [resolvedPositions, compact, visibleAgents.length]);
+
+  useEffect(() => {
+    const parentId = pendingFrameParentRef.current;
+    if (!parentId || loadingSubagentsFor === parentId) {
+      return;
+    }
+    if (!expandedParents[parentId]) {
+      pendingFrameParentRef.current = null;
+      return;
+    }
+    const ids = visibleAgents
+      .filter((a) => a.id === parentId || a.parent_id === parentId)
+      .map((a) => a.id);
+    if (ids.length > 1) {
+      pendingFrameParentRef.current = null;
+      fitToView(ids);
+    }
+  }, [expandedParents, loadingSubagentsFor, visibleAgents, resolvedPositions]);
+
+  useEffect(() => {
+    if (
+      compact ||
+      !pendingFocusTarget ||
+      pendingFocusTarget.seq === lastHandledFocusSeqRef.current
+    ) {
+      return;
+    }
+    const targetId = pendingFocusTarget.agentId;
+    if (!visibleIds.has(targetId)) {
+      return;
+    }
+    lastHandledFocusSeqRef.current = pendingFocusTarget.seq;
+    const saved = canvasNodes[targetId];
+    if (!saved || (saved.x === 0 && saved.y === 0)) {
+      const occupied = visibleAgents
+        .filter((a) => a.id !== targetId)
+        .map((a) => resolvedPositions[a.id])
+        .filter((p): p is { x: number; y: number } => Boolean(p));
+      const slot = findNearestFreeSlot(
+        { x: viewBox.x + viewBox.w / 2, y: viewBox.y + renderedVbH / 2 },
+        occupied,
+      );
+      onUpdateLayout([
+        {
+          agent_id: targetId,
+          x: slot.x,
+          y: slot.y,
+          pinned: saved?.pinned ?? true,
+          hidden: false,
+          updated_at_ms: Date.now(),
+        },
+      ]);
+      const hasChildren = visibleAgents.some((a) => a.parent_id === targetId);
+      if (hasChildren) {
+        pendingResetFitRef.current = true;
+      } else {
+        setViewBox((prev) => ({
+          ...prev,
+          x: slot.x + CARD_W / 2 - prev.w / 2,
+          y: slot.y + CARD_H / 2 - prev.h / 2,
+        }));
+      }
+      return;
+    }
+    const pos = resolvedPositions[targetId];
+    if (pos) {
+      setViewBox((prev) => ({
+        ...prev,
+        x: pos.x + CARD_W / 2 - prev.w / 2,
+        y: pos.y + CARD_H / 2 - prev.h / 2,
+      }));
+    }
+  }, [pendingFocusTarget, compact, visibleIds, visibleAgents, canvasNodes, resolvedPositions]);
+
+  function handleToggleSubagentsClick(parentId: string): void {
+    if (!expandedParents[parentId]) {
+      pendingFrameParentRef.current = parentId;
+    }
+    onToggleSubagents(parentId);
+  }
+
+  function resetLayout(): void {
+    if (visibleAgents.length === 0) {
+      return;
+    }
+    const updates: CanvasNodeState[] = visibleAgents.map((agent) => {
+      const existing = canvasNodes[agent.id];
+      const isChild = Boolean(agent.parent_id && visibleIds.has(agent.parent_id));
+      return {
+        agent_id: agent.id,
+        x: 0,
+        y: 0,
+        pinned: isChild ? false : (existing?.pinned ?? false),
+        hidden: false,
+        updated_at_ms: Date.now(),
+      };
+    });
+    pendingResetFitRef.current = true;
+    onUpdateLayout(updates);
   }
 
   function focusAgent(agentId: string): void {
@@ -241,17 +411,43 @@ export function CanvasView({
 
   function setVisibility(agentId: string, hidden: boolean, pinned?: boolean): void {
     const existing = canvasNodes[agentId];
-    const pos = resolvedPositions[agentId] ?? autoPositions[agentId] ?? { x: 80, y: 60 };
+    if (hidden) {
+      const pos = resolvedPositions[agentId] ?? { x: 0, y: 0 };
+      onUpdateLayout([
+        {
+          agent_id: agentId,
+          x: existing?.x ?? pos.x,
+          y: existing?.y ?? pos.y,
+          pinned: pinned ?? existing?.pinned ?? false,
+          hidden: true,
+          updated_at_ms: Date.now(),
+        },
+      ]);
+      return;
+    }
+    const occupied = visibleAgents
+      .filter((a) => a.id !== agentId)
+      .map((a) => resolvedPositions[a.id])
+      .filter((p): p is { x: number; y: number } => Boolean(p));
+    const slot = findNearestFreeSlot(
+      { x: viewBox.x + viewBox.w / 2, y: viewBox.y + renderedVbH / 2 },
+      occupied,
+    );
     onUpdateLayout([
       {
         agent_id: agentId,
-        x: existing?.x ?? pos.x,
-        y: existing?.y ?? pos.y,
-        pinned: pinned ?? existing?.pinned ?? false,
-        hidden,
+        x: slot.x,
+        y: slot.y,
+        pinned: pinned ?? true,
+        hidden: false,
         updated_at_ms: Date.now(),
       },
     ]);
+    setViewBox((prev) => ({
+      ...prev,
+      x: slot.x + CARD_W / 2 - prev.w / 2,
+      y: slot.y + CARD_H / 2 - prev.h / 2,
+    }));
   }
 
   function togglePin(agentId: string): void {
@@ -396,10 +592,14 @@ export function CanvasView({
                   selected={selectedAgentId === agent.id}
                   compact
                   depth={depth}
+                  activeSubagentsCount={activeSubagentsByParent[agent.id] ?? 0}
+                  completedSubagentsCount={subagentCounts[agent.id]?.completed ?? 0}
+                  subagentsExpanded={Boolean(expandedParents[agent.id])}
+                  loadingSubagents={loadingSubagentsFor === agent.id}
+                  onToggleSubagents={handleToggleSubagentsClick}
                   onInspect={onInspect}
                   onRequestStop={onRequestStop}
                   onTogglePin={togglePin}
-                  onOpenExternal={onOpenExternal}
                 />
               ))}
           </div>
@@ -434,8 +634,11 @@ export function CanvasView({
             onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
           />
           <div class="sidebar-bulk">
-            <button type="button" class="btn btn-secondary btn-xs" onClick={fitToView}>
+            <button type="button" class="btn btn-secondary btn-xs" onClick={() => fitToView()}>
               Centrar Vista
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" onClick={resetLayout}>
+              Ordenar
             </button>
             <button type="button" class="btn btn-ghost btn-xs" onClick={hideAll}>
               Ocultar Todos
@@ -447,12 +650,12 @@ export function CanvasView({
             )}
           </div>
           <p class="hygiene-note">
-            Solo agentes activos y fijados. Conversaciones y tareas completadas se archivan en
-            Historial.
+            Solo agentes principales. Sus subagentes aparecen unidos al abrirlos en la cuadrícula.
           </p>
           <ul class="sidebar-list">
             {filteredSidebarAgents.map((agent) => {
               const isVisible = visibleIds.has(agent.id);
+              const subTotal = subagentCounts[agent.id]?.total ?? 0;
               return (
                 <li key={agent.id} class="sidebar-item">
                   <div class="sidebar-item-info">
@@ -461,6 +664,7 @@ export function CanvasView({
                       <span class="sidebar-name">{agent.name}</span>
                       <span class="sidebar-sub">
                         {roleLabel(agent.role)} · {statusLabel(agent.status)}
+                        {subTotal > 0 ? ` · ${subTotal} sub` : ""}
                       </span>
                     </div>
                   </div>
@@ -531,15 +735,23 @@ export function CanvasView({
           <button type="button" class="btn btn-secondary btn-xs" onClick={() => zoomBy(1.18)}>
             -
           </button>
-          <button type="button" class="btn btn-secondary btn-xs" onClick={fitToView}>
+          <button type="button" class="btn btn-secondary btn-xs" onClick={() => fitToView()}>
             Fit
+          </button>
+          <button
+            type="button"
+            class="btn btn-secondary btn-xs"
+            onClick={resetLayout}
+            title="Reorganizar tarjetas y agrupar subagentes junto a su agente principal"
+          >
+            Ordenar
           </button>
         </div>
 
         <svg
           class="canvas-svg"
-          viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
-          preserveAspectRatio="none"
+          viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${renderedVbH}`}
+          preserveAspectRatio="xMinYMin slice"
           aria-hidden="true"
         >
           <defs>
@@ -547,7 +759,7 @@ export function CanvasView({
               <circle cx="1.5" cy="1.5" r="1.2" class="grid-dot" />
             </pattern>
           </defs>
-          <rect x={viewBox.x} y={viewBox.y} width={viewBox.w} height={viewBox.h} fill="url(#acc-dot-grid)" />
+          <rect x={viewBox.x} y={viewBox.y} width={viewBox.w} height={renderedVbH} fill="url(#acc-dot-grid)" />
           {edges.map((edge) => (
             <path key={edge.id} d={edge.d} class={`bezier-edge edge-${edge.status}`} />
           ))}
@@ -562,6 +774,10 @@ export function CanvasView({
               pinned={Boolean(canvasNodes[agent.id]?.pinned)}
               nowMs={nowMs}
               selected={selectedAgentId === agent.id}
+              activeSubagentsCount={activeSubagentsByParent[agent.id] ?? 0}
+              completedSubagentsCount={subagentCounts[agent.id]?.completed ?? 0}
+              subagentsExpanded={Boolean(expandedParents[agent.id])}
+              loadingSubagents={loadingSubagentsFor === agent.id}
               position={resolvedPositions[agent.id]}
               onDragStart={(agentId, clientX, clientY) => {
                 const startPos = resolvedPositions[agentId] ?? { x: 80, y: 60 };
@@ -575,10 +791,10 @@ export function CanvasView({
                   moved: false,
                 };
               }}
+              onToggleSubagents={handleToggleSubagentsClick}
               onInspect={onInspect}
               onRequestStop={onRequestStop}
               onTogglePin={togglePin}
-              onOpenExternal={onOpenExternal}
             />
           ))}
         </div>

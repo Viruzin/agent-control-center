@@ -167,6 +167,7 @@ fn sample_agent(proc_info: Option<ProcessIdentity>) -> AgentNode {
         current_url: None,
         blocked_reason: None,
         steps: Vec::new(),
+        task_history: Vec::new(),
         action_count: 1,
         current_tool: None,
         token_usage: TokenUsage::default(),
@@ -532,6 +533,9 @@ async fn named_pipe_enforces_owner_only_sddl_single_instance_and_policy() -> Tes
             created_at_ms: 1_766_700_000_000,
             acknowledged: false,
             acknowledged_at_ms: None,
+            resolved: false,
+            resolved_at_ms: None,
+            resolution_reason: None,
         })
         .await?;
 
@@ -907,6 +911,7 @@ async fn ingest_event_persists_history_and_resolves_stale_step_timeout_alerts() 
     let harness = build_harness(0)?;
     let now_ms = harness.clock.now_ms();
 
+    let mut rx = harness.store.subscribe();
     for (id, rule_id) in [
         ("stale-timeout-1", "step_timeout"),
         ("stale-auth-1", "auth_blocked"),
@@ -924,12 +929,16 @@ async fn ingest_event_persists_history_and_resolves_stale_step_timeout_alerts() 
                 created_at_ms: now_ms - 5_000_000,
                 acknowledged: false,
                 acknowledged_at_ms: None,
+                resolved: false,
+                resolved_at_ms: None,
+                resolution_reason: None,
             })
             .await?;
     }
 
     let mut node = sample_agent(None);
     node.id = "ag:hist-1".to_owned();
+    node.provider = ProviderKind::AntigravityTranscript;
     node.status = AgentStatus::Completed;
     node.updated_at_ms = now_ms - 3_600_000;
     node.completed_at_ms = Some(now_ms - 3_600_000);
@@ -957,6 +966,20 @@ async fn ingest_event_persists_history_and_resolves_stale_step_timeout_alerts() 
         open_alerts.is_empty(),
         "stale transient alerts must be auto-resolved when agent completes"
     );
+    let all_alerts = harness.service.get_alerts(false, 20).await?;
+    assert!(
+        all_alerts
+            .iter()
+            .all(|a| a.resolved && a.resolution_reason.is_some())
+    );
+
+    let mut saw_alert_resolved = false;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev.kind, EventKind::AlertResolved { .. }) {
+            saw_alert_resolved = true;
+        }
+    }
+    assert!(saw_alert_resolved, "expected AlertResolved broadcast");
 
     harness.cancel.cancel();
     if let Ok(owned) = Arc::try_unwrap(harness.store) {
@@ -972,23 +995,27 @@ async fn app_poll_state_excludes_unpinned_completed_sessions_and_restores_pinned
 
     let mut active = sample_agent(None);
     active.id = "ag:active-1".to_owned();
+    active.provider = ProviderKind::AntigravityTranscript;
     active.status = AgentStatus::Active;
     active.updated_at_ms = now_ms;
 
     let mut done_unpinned = sample_agent(None);
     done_unpinned.id = "ag:done-unpinned".to_owned();
+    done_unpinned.provider = ProviderKind::AntigravityTranscript;
     done_unpinned.status = AgentStatus::Completed;
     done_unpinned.updated_at_ms = now_ms - 10_000;
     done_unpinned.completed_at_ms = Some(now_ms - 10_000);
 
     let mut done_pinned = sample_agent(None);
     done_pinned.id = "ag:done-pinned".to_owned();
+    done_pinned.provider = ProviderKind::AntigravityTranscript;
     done_pinned.status = AgentStatus::Completed;
     done_pinned.updated_at_ms = now_ms - 20_000;
     done_pinned.completed_at_ms = Some(now_ms - 20_000);
 
     let mut done_alerted = sample_agent(None);
     done_alerted.id = "ag:done-alerted".to_owned();
+    done_alerted.provider = ProviderKind::AntigravityTranscript;
     done_alerted.status = AgentStatus::Completed;
     done_alerted.updated_at_ms = now_ms - 30_000;
     done_alerted.completed_at_ms = Some(now_ms - 30_000);
@@ -1021,6 +1048,9 @@ async fn app_poll_state_excludes_unpinned_completed_sessions_and_restores_pinned
             created_at_ms: now_ms,
             acknowledged: false,
             acknowledged_at_ms: None,
+            resolved: false,
+            resolved_at_ms: None,
+            resolution_reason: None,
         })
         .await?;
 
@@ -1049,5 +1079,94 @@ async fn app_poll_state_excludes_unpinned_completed_sessions_and_restores_pinned
     if let Ok(owned) = Arc::try_unwrap(harness.store) {
         let _ = owned.shutdown().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn subagents_endpoint_and_counts_work_with_auth_and_exclude_processes() -> TestResult {
+    let listener = bind_loopback_listener(0).await?;
+    let port = listener.local_addr()?.port();
+    let harness = build_harness(port)?;
+    let now_ms = harness.clock.now_ms();
+    let server_cancel = harness.cancel.clone();
+    let web_state = WebState {
+        service: Arc::clone(&harness.service),
+        port,
+        cancel: server_cancel.clone(),
+    };
+    let web_task = tokio::spawn(async move { serve_web(listener, web_state).await });
+
+    let mut parent = sample_agent(None);
+    parent.id = "ag:root-1".to_owned();
+    parent.provider = ProviderKind::AntigravityTranscript;
+    harness.store.upsert_agent(parent).await?;
+
+    let mut child = sample_agent(None);
+    child.id = "ag:sub-1".to_owned();
+    child.parent_id = Some("ag:root-1".to_owned());
+    child.provider = ProviderKind::AntigravityTranscript;
+    child.status = AgentStatus::Completed;
+    child.completed_at_ms = Some(now_ms);
+    harness.store.upsert_agent(child).await?;
+
+    let mut proc_child = sample_agent(None);
+    proc_child.id = "proc:999:1".to_owned();
+    proc_child.parent_id = Some("ag:root-1".to_owned());
+    proc_child.provider = ProviderKind::ProcessMonitor;
+    harness.store.upsert_agent(proc_child).await?;
+
+    let (unauth_status, _, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /api/subagents?parent_id=ag:root-1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await?;
+    assert_eq!(unauth_status, 401);
+
+    let nonce_val = harness.service.issue_auth_nonce()?;
+    let nonce_str = nonce_val["nonce"].as_str().ok_or("missing nonce")?;
+    let (_, head, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /auth?nonce={nonce_str} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await?;
+    let cookie = extract_set_cookie_pair(&head).ok_or("missing Set-Cookie")?;
+
+    let (ok_status, _, body) = send_raw_http(
+        port,
+        &format!(
+            "GET /api/subagents?parent_id=ag:root-1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await?;
+    assert_eq!(ok_status, 200);
+    assert!(body.contains("ag:sub-1"));
+    assert!(!body.contains("proc:999:1"));
+
+    let snap = harness.service.app_poll_state(0, 100).await?;
+    assert_eq!(snap["subagent_counts"]["ag:root-1"]["total"], 1);
+    assert_eq!(snap["subagent_counts"]["ag:root-1"]["completed"], 1);
+
+    // Persisted timeline fallback works for events stored in SQLite even when ring buffer is cold.
+    let _ = harness
+        .store
+        .record_event(NormalizedEvent {
+            seq: 0,
+            timestamp_ms: now_ms,
+            provider: ProviderKind::AntigravityTranscript,
+            agent_id: "ag:sub-1".to_owned(),
+            kind: EventKind::LogLine {
+                message: "persisted log".to_owned(),
+            },
+        })
+        .await?;
+    let timeline = harness.service.get_timeline("ag:sub-1", 10).await?;
+    assert_eq!(timeline.len(), 1);
+
+    server_cancel.cancel();
+    let _ = web_task.await;
     Ok(())
 }

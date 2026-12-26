@@ -38,6 +38,7 @@ tags:
 
 ## Sesiones Recientes
 
+- `docs/sesiones/2026-12-26-130e1f1d-hierarchy.md` — hija de Fase 4 (agentes reales, ciclo de subagentes y temporizadores, colocación inteligente en grilla, `Inspeccionar` y alertas resueltas).
 - `docs/sesiones/2026-12-26-130e1f1d-fix.md` — hija de Fase 4 (higiene de telemetría, filtro `.exe` y panel activo vs historial).
 - `docs/sesiones/2026-12-26-130e1f1d.md` — hija de Fase 4 (consultar todas en [[tablero.base|Tablero]] → vista *Sesiones*).
 - `docs/sesiones/2026-12-26-f5c57c5c.md` — hija de Fase 3.

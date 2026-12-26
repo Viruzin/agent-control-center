@@ -351,6 +351,7 @@ body,
 
 .sidebar-bulk {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 
@@ -1095,4 +1096,66 @@ body,
 .toast-info {
   border-color: rgba(52, 211, 153, 0.5);
   color: var(--acc-ok);
+}
+
+.subagent-chip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.alert-filter-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.resolved-label {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--acc-ok);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.1);
+}
+
+.alert-resolution-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--acc-ok);
+}
+
+.task-history-list,
+.drawer-subagents-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.task-history-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-history-ts {
+  font-size: 10px;
+}
+
+.drawer-subagent-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  background: var(--acc-surface-2);
+  border-radius: 6px;
 }
