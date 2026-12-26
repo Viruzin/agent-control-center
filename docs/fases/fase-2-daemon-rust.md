@@ -18,6 +18,7 @@ Anterior (hermano): [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimie
 
 ## Hijos
 
+- Sesión: [[2026-12-26-629f8a2e|2026-12-26 — Investigación y Fase 2.3 Adaptadores de Fuentes]]
 - Sesión: [[2026-12-26-c2697011|2026-12-26 — Fase 2.1 Workspace Rust y Core Base]]
 
 ## Prerrequisito Fase 2 — Toolchain Rust
@@ -30,11 +31,11 @@ Anterior (hermano): [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimie
 
 - [x] **2.1 Workspace + Core base:** `Cargo.toml` (workspace + lints `clippy` deny + `profile.release` abort/overflow-checks), `Cargo.lock`, `deny.toml` (`[licenses.private] ignore = true`), `crates/core` (`#![forbid(unsafe_code)]`, `model.rs` incluyendo `AgentRole::Verifier` y `is_safe_http_url`, `scrub.rs` Secret Scrubber MCP01 idempotente + 13 tests unitarios).
 - [x] **2.2 Persistencia, Verificador y Políticas:** `Cargo.toml` (`rust-version = "1.89"`, `rusqlite 0.44` `default-features = false` + `bundled`, `tokio 1.55`, `tokio-util 0.7.20`, `getrandom 0.4.4`, `tracing 0.1.45`), `crates/core` (`policy.rs` allowlist `deny_unknown_fields`/anti-TOCTOU/CWE-59/NTFS/rate-limit/circuit-breaker/ASI01 spotlighting con nonce aleatorio, `verifier.rs` determinista 0 tokens con histéresis/cooldown/poda/`VerifierStatus`, `store.rs` SQLite WAL + actor `spawn_blocking` tras canal acotado + `std::sync::RwLock` + `broadcast` + paginación *keyset* + triggers *append-only* + `PRAGMA wal_checkpoint(TRUNCATE)` vía `query_row` + saneamiento MCP01; 30/30 tests).
-- [ ] **2.3 Adaptadores de fuentes:** `crates/adapters` (`#![forbid(unsafe_code)]`, utilidades FS seguras CWE-59 + límite duro de bytes por línea, `headless_ndjson.rs` con `notify` + rescan por offset, `antigravity_transcript.rs`, `process_monitor.rs` + tests con fixtures).
+- [x] **2.3 Adaptadores de fuentes:** `Cargo.toml` (`members` += `crates/adapters`, `notify-debouncer-mini 0.8` con `notify 9.0.1` y `DebouncedEventBatch::{Events, Rescan}`, `sysinfo 0.38` `default-features = false` + `["system"]`), `crates/adapters` (`#![forbid(unsafe_code)]`, `acc-core = { version = "0.1.0", path = "../core" }`, `fs_safe.rs` CWE-59/NTFS/`FILE_ATTRIBUTE_REPARSE_POINT`/apertura compartida `OpenOptionsExt`/reader acotado `fill_buf`+`consume` O(1) RAM/RFC 3339 puro, `headless_ndjson.rs`, `antigravity_transcript.rs` + cliente `ConversationService` loopback puro anti-SSRF, `process_monitor.rs` + `ProcessInspector`; 3 fixtures + 9/9 tests; 39/39 workspace).
 - [ ] **2.4 Servidor Daemon + IPC + MCP + Web:** `crates/server` (`ipc.rs` Windows Named Pipe con DACL SDDL y `// SAFETY:`, `web.rs` `axum` en `127.0.0.1` con validación `Host`/`Origin`/nonce/cookie `HttpOnly; SameSite=Strict`/WS, `mcp.rs` vía `rmcp` `transport-io`, `main.rs` `--mode daemon|mcp` y `--open` + tests de seguridad).
 
 ## Decisiones clave
 
-- `#![forbid(unsafe_code)]` aplicado a nivel crate en `crates/core` (y en `crates/adapters` al crearlo) en lugar de a nivel workspace, para aislar el único `unsafe` FFI Win32 de Named Pipe/DACL en `crates/server/src/ipc.rs` con `// SAFETY:`.
+- `#![forbid(unsafe_code)]` aplicado a nivel crate en `crates/core` y `crates/adapters` en lugar de a nivel workspace, para aislar el único `unsafe` FFI Win32 de Named Pipe/DACL en `crates/server/src/ipc.rs` con `// SAFETY:`.
 - `deny.toml` conserva las licencias futuras en `allow = [...]` y añade `[licenses.private] ignore = true` para crates internas con `publish = false` sin inventar una licencia de repositorio.
-- Sin *ghost scaffolding*: solo existe `crates/core` en `Cargo.toml` hasta iniciar 2.3 y 2.4.
+- Sin *ghost scaffolding*: existen `crates/core` y `crates/adapters` en `Cargo.toml` hasta iniciar 2.4.
