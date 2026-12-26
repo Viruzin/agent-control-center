@@ -300,7 +300,7 @@ fn handle_step_update(
                 .and_then(|p| p.get("Path").or_else(|| p.get("path")))
                 .and_then(Value::as_str)
                 .map(|p| scrubber.scrub_text(p));
-            let target_url = extract_safe_url(params);
+            let target_url = extract_safe_url(params, scrubber);
             let summary = build_tool_summary(tool_name, params, scrubber);
             out.push(make_event(
                 &state.agent_id,
@@ -564,13 +564,13 @@ fn infer_role(role_label: &str, type_name: &str) -> AgentRole {
     }
 }
 
-fn extract_safe_url(params: Option<&Value>) -> Option<String> {
+fn extract_safe_url(params: Option<&Value>, scrubber: &SecretScrubber) -> Option<String> {
     let params = params?;
     for key in ["url", "Url", "target_url", "query"] {
         if let Some(candidate) = params.get(key).and_then(Value::as_str)
             && is_safe_http_url(candidate)
         {
-            return Some(candidate.to_owned());
+            return Some(scrubber.scrub_text(candidate));
         }
     }
     None

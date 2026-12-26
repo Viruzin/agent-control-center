@@ -531,3 +531,88 @@ fn process_monitor_tracks_tree_exit_and_antitoctou() -> TestResult {
     assert!(self_info.is_some());
     Ok(())
 }
+
+#[test]
+fn target_url_is_scrubbed_before_emission_in_both_adapters() -> TestResult {
+    let scrubber = SecretScrubber::new()?;
+    let secret_url = "https://example.com/search?api_key=AIzaSySyntheticExampleKeyValue1234567890";
+    let creds_url = "https://alice:s3cr3tPass@example.com/private";
+
+    // Headless NDJSON adapter: query-string secret is redacted, authority credentials rejected.
+    let source = sample_headless_source(Path::new("C:\\Users\\example\\logs"));
+    let mut h_state = HeadlessConversationState::default();
+    let h_line_secret = serde_json::json!({
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "scrub-h-1",
+            "step_type": "tool",
+            "state": "ACTIVE",
+            "tool_name": "search_web",
+            "tool_info": { "parameters": { "url": secret_url } }
+        }
+    })
+    .to_string();
+    let h_events =
+        parse_headless_ndjson_line(&source, &h_line_secret, &mut h_state, &scrubber, 100);
+    let h_target = h_events.iter().find_map(|ev| match &ev.kind {
+        EventKind::ToolStarted { activity } => activity.target_url.clone(),
+        _ => None,
+    });
+    let h_target = h_target.ok_or("expected scrubbed target_url from headless parser")?;
+    assert!(h_target.starts_with("https://example.com/search?"));
+    assert!(h_target.contains("[REDACTED"));
+    assert!(!h_target.contains("AIzaSySyntheticExampleKeyValue1234567890"));
+
+    let h_line_creds = serde_json::json!({
+        "event": "step_update",
+        "step_update": {
+            "conversation_id": "scrub-h-1",
+            "step_type": "tool",
+            "state": "ACTIVE",
+            "tool_name": "search_web",
+            "tool_info": { "parameters": { "url": creds_url } }
+        }
+    })
+    .to_string();
+    let h_creds_events =
+        parse_headless_ndjson_line(&source, &h_line_creds, &mut h_state, &scrubber, 101);
+    assert!(h_creds_events.iter().all(|ev| match &ev.kind {
+        EventKind::ToolStarted { activity } => activity.target_url.is_none(),
+        _ => true,
+    }));
+    assert!(!serde_json::to_string(&h_creds_events)?.contains("s3cr3tPass"));
+
+    // Transcript adapter: query-string secret is redacted, authority credentials rejected.
+    let mut t_state = TranscriptConversationState::default();
+    let t_line_secret = serde_json::json!({
+        "step_index": 1,
+        "type": "PLANNER_RESPONSE",
+        "tool_calls": [{ "name": "read_url", "args": { "url": secret_url } }]
+    })
+    .to_string();
+    let t_events =
+        parse_transcript_line("conv-scrub-1", &t_line_secret, &mut t_state, &scrubber, 200);
+    let t_target = t_events.iter().find_map(|ev| match &ev.kind {
+        EventKind::ToolStarted { activity } => activity.target_url.clone(),
+        _ => None,
+    });
+    let t_target = t_target.ok_or("expected scrubbed target_url from transcript parser")?;
+    assert!(t_target.starts_with("https://example.com/search?"));
+    assert!(t_target.contains("[REDACTED"));
+    assert!(!t_target.contains("AIzaSySyntheticExampleKeyValue1234567890"));
+
+    let t_line_creds = serde_json::json!({
+        "step_index": 2,
+        "type": "PLANNER_RESPONSE",
+        "tool_calls": [{ "name": "read_url", "args": { "url": creds_url } }]
+    })
+    .to_string();
+    let t_creds_events =
+        parse_transcript_line("conv-scrub-1", &t_line_creds, &mut t_state, &scrubber, 201);
+    assert!(t_creds_events.iter().all(|ev| match &ev.kind {
+        EventKind::ToolStarted { activity } => activity.target_url.is_none(),
+        _ => true,
+    }));
+    assert!(!serde_json::to_string(&t_creds_events)?.contains("s3cr3tPass"));
+    Ok(())
+}

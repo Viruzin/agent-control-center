@@ -505,7 +505,8 @@ pub fn parse_transcript_line(
                         .and_then(|a| a.get("url").or_else(|| a.get("Url")))
                         .map(decode_arg_value)
                         .and_then(|v| v.as_str().map(ToOwned::to_owned))
-                        .filter(|url| is_safe_http_url(url));
+                        .filter(|url| is_safe_http_url(url))
+                        .map(|url| scrubber.scrub_text(&url));
                     let summary = target_path
                         .as_deref()
                         .map(|p| format!("{tool_name} {p}"))
