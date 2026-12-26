@@ -15,3 +15,4 @@ Padre: [[index|Índice]]
 
 Registro de bloqueantes técnicos ya investigados para evitar duplicados.
 - [2026-12-26] rmcp 3.17 transport-io stdio -> docs/research/2026-12-26-rmcp-transport-io.md
+- [2026-12-26] Fase 2.2 (store SQLite WAL, verifier determinista, policy engine ASI01/anti-TOCTOU) -> docs/research/fase-2-2/INDICE.md
