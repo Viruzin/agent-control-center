@@ -3,15 +3,20 @@
 //! Lightweight CLI parsing, configuration loading, CSPRNG secret helpers, and shared errors.
 
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use acc_adapters::fs_safe::is_symlink_or_reparse_point;
 use acc_core::policy::{
     AllowlistConfig, ControlLimitsConfig, MAX_ALLOWLIST_BYTES, VerifierRulesConfig,
     WatchedSourcesConfig,
 };
 use tracing::warn;
 use zeroize::Zeroizing;
+
+#[cfg(windows)]
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 
 /// Default loopback HTTP/WebSocket port for the daemon.
 pub const DEFAULT_PORT: u16 = 4780;
@@ -231,7 +236,7 @@ fn is_safe_exe_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if !meta.file_type().is_file() {
+    if is_symlink_or_reparse_point(&meta) || !meta.file_type().is_file() {
         return false;
     }
     fs::canonicalize(path)
@@ -266,8 +271,20 @@ pub fn load_allowlist(explicit_path: Option<&Path>) -> Result<AllowlistConfig, S
 }
 
 fn read_and_parse_allowlist(path: &Path) -> Result<AllowlistConfig, ServerError> {
-    let meta = fs::metadata(path)
+    let meta = fs::symlink_metadata(path)
         .map_err(|err| ServerError::Config(format!("stat '{}': {err}", path.display())))?;
+    if is_symlink_or_reparse_point(&meta) {
+        return Err(ServerError::Config(format!(
+            "allowlist '{}' is a symlink or reparse point (CWE-59)",
+            path.display()
+        )));
+    }
+    if !meta.file_type().is_file() {
+        return Err(ServerError::Config(format!(
+            "allowlist '{}' is not a regular file",
+            path.display()
+        )));
+    }
     let max_u64 = u64::try_from(MAX_ALLOWLIST_BYTES).unwrap_or(u64::MAX);
     if meta.len() > max_u64 {
         return Err(ServerError::Config(format!(
@@ -275,9 +292,58 @@ fn read_and_parse_allowlist(path: &Path) -> Result<AllowlistConfig, ServerError>
             path.display()
         )));
     }
-    let raw = fs::read_to_string(path)
-        .map_err(|err| ServerError::Config(format!("read '{}': {err}", path.display())))?;
+
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options
+        .open(path)
+        .map_err(|err| ServerError::Config(format!("open '{}': {err}", path.display())))?;
+
+    // Re-check opened handle metadata to narrow the TOCTOU window (CWE-59).
+    let handle_meta = file
+        .metadata()
+        .map_err(|err| ServerError::Config(format!("fstat '{}': {err}", path.display())))?;
+    if is_symlink_or_reparse_point(&handle_meta) {
+        return Err(ServerError::Config(format!(
+            "allowlist '{}' handle is a symlink or reparse point (CWE-59)",
+            path.display()
+        )));
+    }
+    if !handle_meta.file_type().is_file() {
+        return Err(ServerError::Config(format!(
+            "allowlist '{}' handle is not a regular file",
+            path.display()
+        )));
+    }
+
+    let buf = read_file_bounded(file, MAX_ALLOWLIST_BYTES, path)?;
+    let raw = String::from_utf8(buf).map_err(|err| {
+        ServerError::Config(format!(
+            "allowlist '{}' invalid UTF-8: {err}",
+            path.display()
+        ))
+    })?;
     AllowlistConfig::from_json_str(&raw).map_err(|err| ServerError::Config(err.to_string()))
+}
+
+fn read_file_bounded(file: File, max_bytes: usize, path: &Path) -> Result<Vec<u8>, ServerError> {
+    let max_u64 = u64::try_from(max_bytes).unwrap_or(u64::MAX);
+    let mut buf = Vec::with_capacity(max_bytes.min(8 * 1024));
+    file.take(max_u64.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|err| ServerError::Config(format!("read '{}': {err}", path.display())))?;
+    if buf.len() > max_bytes {
+        return Err(ServerError::Config(format!(
+            "allowlist '{}' exceeds {max_bytes} bytes",
+            path.display()
+        )));
+    }
+    Ok(buf)
 }
 
 /// Returns a minimal, secure fallback [`AllowlistConfig`] with zero launchable tasks.
@@ -368,6 +434,32 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Result<Self, std::io::Error> {
+            let unique = format!(
+                "acc_config_test_{label}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let path = std::env::temp_dir().join(unique);
+            fs::create_dir_all(&path)?;
+            Ok(Self { path })
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
     #[test]
     fn parses_cli_modes_and_rejects_conflicts() -> TestResult {
         let daemon = parse_cli_args(["--mode", "daemon", "--port", "4999"].map(str::to_owned))?;
@@ -397,6 +489,106 @@ mod tests {
         assert_eq!(*decoded, *token);
         assert!(decode_hex_secret_32("short").is_none());
         assert!(decode_hex_secret_32(&"z".repeat(64)).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn allowlist_parses_valid_file_and_rejects_missing_or_directory() -> TestResult {
+        let dir = TempDirGuard::new("allowlist_basic")?;
+        let valid_path = dir.path.join("allowlist.json");
+        let valid_json = serde_json::to_string(&default_empty_allowlist())?;
+        fs::write(&valid_path, valid_json)?;
+
+        let parsed = read_and_parse_allowlist(&valid_path)?;
+        assert_eq!(parsed.schema_version, 1);
+
+        let missing_path = dir.path.join("missing.json");
+        assert!(read_and_parse_allowlist(&missing_path).is_err());
+        assert!(read_and_parse_allowlist(&dir.path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn allowlist_rejects_oversized_file_and_bounded_reader_caps_growth() -> TestResult {
+        let dir = TempDirGuard::new("allowlist_size")?;
+        let oversized_path = dir.path.join("oversized.json");
+        fs::write(&oversized_path, vec![b' '; MAX_ALLOWLIST_BYTES + 1])?;
+
+        let err = match read_and_parse_allowlist(&oversized_path) {
+            Ok(_) => return Err("oversized allowlist unexpectedly accepted".into()),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("exceeds"));
+
+        // Directly verify the bounded reader caps files that grow after the stat pre-check.
+        let small_path = dir.path.join("grown.json");
+        fs::write(&small_path, b"0123456789abcdef")?;
+        let file = File::open(&small_path)?;
+        assert!(read_file_bounded(file, 8, &small_path).is_err());
+
+        let exact_file = File::open(&small_path)?;
+        let read_exact = read_file_bounded(exact_file, 16, &small_path)?;
+        assert_eq!(read_exact, b"0123456789abcdef");
+        Ok(())
+    }
+
+    #[test]
+    fn allowlist_and_exe_reject_symlinks_when_supported() -> TestResult {
+        let dir = TempDirGuard::new("symlink")?;
+        let target_json = dir.path.join("target.json");
+        fs::write(
+            &target_json,
+            serde_json::to_string(&default_empty_allowlist())?,
+        )?;
+        let link_json = dir.path.join("link.json");
+
+        let target_exe = dir.path.join("target.exe");
+        fs::write(&target_exe, b"stub")?;
+        let link_exe = dir.path.join("link.exe");
+
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target_json, &link_json)?;
+            assert!(read_and_parse_allowlist(&link_json).is_err());
+
+            std::os::unix::fs::symlink(&target_exe, &link_exe)?;
+            assert!(!is_safe_exe_file(&link_exe));
+        }
+
+        #[cfg(windows)]
+        {
+            match std::os::windows::fs::symlink_file(&target_json, &link_json) {
+                Ok(()) => assert!(read_and_parse_allowlist(&link_json).is_err()),
+                Err(err) if err.raw_os_error() == Some(1314) => {}
+                Err(err) => return Err(err.into()),
+            }
+            match std::os::windows::fs::symlink_file(&target_exe, &link_exe) {
+                Ok(()) => assert!(!is_safe_exe_file(&link_exe)),
+                Err(err) if err.raw_os_error() == Some(1314) => {}
+                Err(err) => return Err(err.into()),
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn is_safe_exe_file_validates_extension_and_regular_file() -> TestResult {
+        let dir = TempDirGuard::new("exe_check")?;
+        let missing = dir.path.join("missing.exe");
+        assert!(!is_safe_exe_file(&missing));
+
+        let dir_as_exe = dir.path.join("folder.exe");
+        fs::create_dir(&dir_as_exe)?;
+        assert!(!is_safe_exe_file(&dir_as_exe));
+
+        let shim_cmd = dir.path.join("agy.cmd");
+        fs::write(&shim_cmd, b"@echo off")?;
+        assert!(!is_safe_exe_file(&shim_cmd));
+
+        let valid_exe = dir.path.join("agy.exe");
+        fs::write(&valid_exe, b"MZ")?;
+        assert!(is_safe_exe_file(&valid_exe));
         Ok(())
     }
 }
