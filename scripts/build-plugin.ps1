@@ -27,15 +27,38 @@ if (-not (Test-Path $ReleaseBin)) {
     throw "Release binary not found at $ReleaseBin"
 }
 
-Write-Host "[3/3] Packaging dist\plugin\..."
+$CargoTomlPath = Join-Path $RepoRoot "Cargo.toml"
+if (-not (Test-Path $CargoTomlPath)) {
+    throw "Cargo.toml not found at $CargoTomlPath"
+}
+
+$InWorkspacePackage = $false
+$WorkspaceVersion = $null
+foreach ($Line in (Get-Content -Path $CargoTomlPath)) {
+    $Trimmed = $Line.Trim()
+    if ($Trimmed -match '^\[([^\]]+)\]$') {
+        $InWorkspacePackage = ($Matches[1].Trim() -eq "workspace.package")
+        continue
+    }
+    if ($InWorkspacePackage -and $Trimmed -match '^version\s*=\s*"([^"]+)"\s*(?:#.*)?$') {
+        $WorkspaceVersion = $Matches[1]
+        break
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($WorkspaceVersion) -or ($WorkspaceVersion -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$')) {
+    throw "Failed to parse valid SemVer [workspace.package] version from $CargoTomlPath (got: '$WorkspaceVersion')"
+}
+
+Write-Host "[3/3] Packaging dist\plugin\ (v$WorkspaceVersion)..."
 New-Item -ItemType Directory -Force -Path $DistPlugin | Out-Null
 Copy-Item -Path $ReleaseBin -Destination (Join-Path $DistPlugin "agent-control-center.exe") -Force
 
-$PluginJson = @'
+$PluginJsonTemplate = @'
 {
   "name": "agent-control-center",
   "displayName": "Agent Control Center",
-  "version": "0.1.0",
+  "version": "__VERSION__",
   "description": "Panel de control visual y seguro (MCP App + daemon local en Rust) para observar y gestionar agentes y subagentes en tiempo real.",
   "mcpServers": "mcp_config.json",
   "suggestedPrompts": [
@@ -44,6 +67,7 @@ $PluginJson = @'
   ]
 }
 '@
+$PluginJson = $PluginJsonTemplate.Replace("__VERSION__", $WorkspaceVersion)
 
 $McpConfigJson = @'
 {
