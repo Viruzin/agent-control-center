@@ -1,0 +1,565 @@
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { roleLabel, statusLabel } from "../format.js";
+import { computeAutoLayout, isVisibleOnCanvas } from "../state.js";
+import type { AgentNode, Alert, CanvasNodeState } from "../types.js";
+import { AgentCard } from "./AgentCard.js";
+
+interface CanvasViewProps {
+  agents: AgentNode[];
+  alerts: Alert[];
+  canvasNodes: Record<string, CanvasNodeState>;
+  nowMs: number;
+  selectedAgentId: string | null;
+  compact: boolean;
+  onInspect: (agent: AgentNode) => void;
+  onRequestStop: (agent: AgentNode) => void;
+  onUpdateLayout: (nodes: CanvasNodeState[]) => void;
+  onOpenExternal: (url: string) => void;
+}
+
+interface ViewBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+const CARD_W = 296;
+const CARD_H = 228;
+const DEFAULT_VB: ViewBox = { x: 0, y: 0, w: 1200, h: 720 };
+
+export function CanvasView({
+  agents,
+  alerts,
+  canvasNodes,
+  nowMs,
+  selectedAgentId,
+  compact,
+  onInspect,
+  onRequestStop,
+  onUpdateLayout,
+  onOpenExternal,
+}: CanvasViewProps) {
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState({ width: 1200, height: 720 });
+  const [viewBox, setViewBox] = useState<ViewBox>(DEFAULT_VB);
+  const [search, setSearch] = useState("");
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [draftPositions, setDraftPositions] = useState<Record<string, { x: number; y: number }>>({});
+
+  const dragRef = useRef<{
+    kind: "pan" | "card";
+    agentId?: string;
+    startClientX: number;
+    startClientY: number;
+    startVb: ViewBox;
+    startPos?: { x: number; y: number };
+    moved: boolean;
+  } | null>(null);
+
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el || typeof ResizeObserver === "undefined") {
+      return;
+    }
+    const observer = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        setStageSize({ width: rect.width, height: rect.height });
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [compact]);
+
+  const unackedAgentIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const alert of alerts) {
+      if (!alert.acknowledged && alert.agent_id) {
+        set.add(alert.agent_id);
+      }
+    }
+    return set;
+  }, [alerts]);
+
+  const visibleAgents = useMemo(
+    () =>
+      agents.filter((agent) =>
+        isVisibleOnCanvas(agent, canvasNodes[agent.id], unackedAgentIds, nowMs),
+      ),
+    [agents, canvasNodes, unackedAgentIds, nowMs],
+  );
+
+  const autoPositions = useMemo(() => computeAutoLayout(visibleAgents), [visibleAgents]);
+
+  const resolvedPositions = useMemo(() => {
+    const out: Record<string, { x: number; y: number }> = {};
+    for (const agent of visibleAgents) {
+      const draft = draftPositions[agent.id];
+      if (draft) {
+        out[agent.id] = draft;
+        continue;
+      }
+      const saved = canvasNodes[agent.id];
+      if (saved && (saved.x !== 0 || saved.y !== 0)) {
+        out[agent.id] = { x: saved.x, y: saved.y };
+      } else {
+        out[agent.id] = autoPositions[agent.id] ?? { x: 80, y: 60 };
+      }
+    }
+    return out;
+  }, [visibleAgents, draftPositions, canvasNodes, autoPositions]);
+
+  const visibleIds = useMemo(() => new Set(visibleAgents.map((a) => a.id)), [visibleAgents]);
+
+  const edges = useMemo(() => {
+    const list: Array<{
+      id: string;
+      status: AgentNode["status"];
+      d: string;
+    }> = [];
+    for (const agent of visibleAgents) {
+      if (!agent.parent_id || !visibleIds.has(agent.parent_id)) {
+        continue;
+      }
+      const pPos = resolvedPositions[agent.parent_id];
+      const cPos = resolvedPositions[agent.id];
+      if (!pPos || !cPos) {
+        continue;
+      }
+      const x1 = pPos.x + CARD_W;
+      const y1 = pPos.y + CARD_H * 0.48;
+      const x2 = cPos.x;
+      const y2 = cPos.y + CARD_H * 0.48;
+      const dx = Math.max(60, Math.abs(x2 - x1) * 0.5);
+      const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+      list.push({ id: `${agent.parent_id}->${agent.id}`, status: agent.status, d });
+    }
+    return list;
+  }, [visibleAgents, visibleIds, resolvedPositions]);
+
+  const filteredSidebarAgents = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) {
+      return agents;
+    }
+    return agents.filter(
+      (a) =>
+        a.name.toLowerCase().includes(q) ||
+        a.id.toLowerCase().includes(q) ||
+        (a.current_task ?? "").toLowerCase().includes(q),
+    );
+  }, [agents, search]);
+
+  function fitToView(): void {
+    if (visibleAgents.length === 0) {
+      setViewBox({ x: 0, y: 0, w: stageSize.width, h: stageSize.height });
+      return;
+    }
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const agent of visibleAgents) {
+      const pos = resolvedPositions[agent.id] ?? { x: 0, y: 0 };
+      minX = Math.min(minX, pos.x);
+      minY = Math.min(minY, pos.y);
+      maxX = Math.max(maxX, pos.x + CARD_W);
+      maxY = Math.max(maxY, pos.y + CARD_H);
+    }
+    const pad = 64;
+    const contentW = Math.max(480, maxX - minX + pad * 2);
+    const contentH = Math.max(360, maxY - minY + pad * 2);
+    const aspect = stageSize.width / Math.max(1, stageSize.height);
+    let w = contentW;
+    let h = contentH;
+    if (w / h < aspect) {
+      w = h * aspect;
+    } else {
+      h = w / aspect;
+    }
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    setViewBox({ x: cx - w / 2, y: cy - h / 2, w, h });
+  }
+
+  function focusAgent(agentId: string): void {
+    const pos = resolvedPositions[agentId];
+    if (!pos) {
+      setVisibility(agentId, false, true);
+      return;
+    }
+    const cx = pos.x + CARD_W / 2;
+    const cy = pos.y + CARD_H / 2;
+    setViewBox((prev) => ({ ...prev, x: cx - prev.w / 2, y: cy - prev.h / 2 }));
+  }
+
+  function zoomBy(factor: number, clientX?: number, clientY?: number): void {
+    const rect = stageRef.current?.getBoundingClientRect();
+    const rx = rect && clientX !== undefined ? (clientX - rect.left) / rect.width : 0.5;
+    const ry = rect && clientY !== undefined ? (clientY - rect.top) / rect.height : 0.5;
+    setViewBox((prev) => {
+      const nextW = Math.min(4800, Math.max(360, prev.w * factor));
+      const nextH = (nextW / prev.w) * prev.h;
+      const anchorX = prev.x + rx * prev.w;
+      const anchorY = prev.y + ry * prev.h;
+      return {
+        x: anchorX - rx * nextW,
+        y: anchorY - ry * nextH,
+        w: nextW,
+        h: nextH,
+      };
+    });
+  }
+
+  function setVisibility(agentId: string, hidden: boolean, pinned?: boolean): void {
+    const existing = canvasNodes[agentId];
+    const pos = resolvedPositions[agentId] ?? autoPositions[agentId] ?? { x: 80, y: 60 };
+    onUpdateLayout([
+      {
+        agent_id: agentId,
+        x: existing?.x ?? pos.x,
+        y: existing?.y ?? pos.y,
+        pinned: pinned ?? existing?.pinned ?? false,
+        hidden,
+        updated_at_ms: Date.now(),
+      },
+    ]);
+  }
+
+  function togglePin(agentId: string): void {
+    const existing = canvasNodes[agentId];
+    const pos = resolvedPositions[agentId] ?? { x: 80, y: 60 };
+    onUpdateLayout([
+      {
+        agent_id: agentId,
+        x: existing?.x ?? pos.x,
+        y: existing?.y ?? pos.y,
+        pinned: !(existing?.pinned ?? false),
+        hidden: false,
+        updated_at_ms: Date.now(),
+      },
+    ]);
+  }
+
+  function hideAll(): void {
+    if (visibleAgents.length === 0) {
+      return;
+    }
+    const updates: CanvasNodeState[] = visibleAgents.map((agent) => {
+      const existing = canvasNodes[agent.id];
+      const pos = resolvedPositions[agent.id] ?? { x: 80, y: 60 };
+      return {
+        agent_id: agent.id,
+        x: existing?.x ?? pos.x,
+        y: existing?.y ?? pos.y,
+        pinned: existing?.pinned ?? false,
+        hidden: true,
+        updated_at_ms: Date.now(),
+      };
+    });
+    onUpdateLayout(updates);
+  }
+
+  function handleMouseMove(e: MouseEvent): void {
+    const drag = dragRef.current;
+    if (!drag) {
+      return;
+    }
+    const dxScreen = e.clientX - drag.startClientX;
+    const dyScreen = e.clientY - drag.startClientY;
+    if (Math.abs(dxScreen) > 2 || Math.abs(dyScreen) > 2) {
+      drag.moved = true;
+    }
+    const scaleX = drag.startVb.w / Math.max(1, stageSize.width);
+    const scaleY = drag.startVb.h / Math.max(1, stageSize.height);
+    if (drag.kind === "pan") {
+      setViewBox({
+        ...drag.startVb,
+        x: drag.startVb.x - dxScreen * scaleX,
+        y: drag.startVb.y - dyScreen * scaleY,
+      });
+    } else if (drag.kind === "card" && drag.agentId && drag.startPos) {
+      const nextX = Math.round(drag.startPos.x + dxScreen * scaleX);
+      const nextY = Math.round(drag.startPos.y + dyScreen * scaleY);
+      setDraftPositions((prev) => ({ ...prev, [drag.agentId!]: { x: nextX, y: nextY } }));
+    }
+  }
+
+  function handleMouseUp(): void {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (drag && drag.kind === "card" && drag.agentId && drag.moved) {
+      const finalPos = draftPositions[drag.agentId];
+      if (finalPos) {
+        const existing = canvasNodes[drag.agentId];
+        onUpdateLayout([
+          {
+            agent_id: drag.agentId,
+            x: finalPos.x,
+            y: finalPos.y,
+            pinned: existing?.pinned ?? true,
+            hidden: existing?.hidden ?? false,
+            updated_at_ms: Date.now(),
+          },
+        ]);
+      }
+      setDraftPositions((prev) => {
+        const next = { ...prev };
+        delete next[drag.agentId!];
+        return next;
+      });
+    }
+  }
+
+  // Compact list/tree mode for Antigravity aux_pane (<= 560px)
+  if (compact) {
+    const depthMap = new Map<string, number>();
+    const ordered: Array<{ agent: AgentNode; depth: number }> = [];
+    const byParent = new Map<string | null, AgentNode[]>();
+    for (const a of visibleAgents) {
+      const key = a.parent_id && visibleIds.has(a.parent_id) ? a.parent_id : null;
+      const list = byParent.get(key) ?? [];
+      list.push(a);
+      byParent.set(key, list);
+    }
+    const pushTree = (parentId: string | null, depth: number) => {
+      for (const child of byParent.get(parentId) ?? []) {
+        if (depthMap.has(child.id)) continue;
+        depthMap.set(child.id, depth);
+        ordered.push({ agent: child, depth });
+        pushTree(child.id, depth + 1);
+      }
+    };
+    pushTree(null, 0);
+
+    return (
+      <section class="compact-tree-view" aria-label="Vista compacta de agentes">
+        <div class="compact-toolbar">
+          <input
+            type="search"
+            class="search-input"
+            placeholder="Filtrar agentes..."
+            value={search}
+            onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+          />
+          <span class="hygiene-note">Higiene 2h · {ordered.length} visibles</span>
+        </div>
+        {ordered.length === 0 ? (
+          <div class="empty-state">
+            No hay agentes visibles en este momento. Revisa <strong>Historial</strong> o lanza una
+            tarea autorizada.
+          </div>
+        ) : (
+          <div class="compact-list">
+            {ordered
+              .filter(
+                ({ agent }) =>
+                  !search.trim() ||
+                  agent.name.toLowerCase().includes(search.trim().toLowerCase()) ||
+                  agent.id.toLowerCase().includes(search.trim().toLowerCase()),
+              )
+              .map(({ agent, depth }) => (
+                <AgentCard
+                  key={agent.id}
+                  agent={agent}
+                  alerts={alerts}
+                  pinned={Boolean(canvasNodes[agent.id]?.pinned)}
+                  nowMs={nowMs}
+                  selected={selectedAgentId === agent.id}
+                  compact
+                  depth={depth}
+                  onInspect={onInspect}
+                  onRequestStop={onRequestStop}
+                  onTogglePin={togglePin}
+                  onOpenExternal={onOpenExternal}
+                />
+              ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  const scale = stageSize.width / Math.max(1, viewBox.w);
+  const overlayTransform = `translate(${-viewBox.x * scale}px, ${-viewBox.y * scale}px) scale(${scale})`;
+
+  return (
+    <section class="canvas-workspace">
+      {sidebarOpen && (
+        <aside class="canvas-sidebar" aria-label="Control del lienzo">
+          <div class="sidebar-head">
+            <h2>Agentes ({agents.length})</h2>
+            <button
+              type="button"
+              class="btn btn-ghost btn-xs"
+              onClick={() => setSidebarOpen(false)}
+              title="Contraer panel lateral"
+            >
+              Ocultar
+            </button>
+          </div>
+          <input
+            type="search"
+            class="search-input"
+            placeholder="Buscar agente o tarea..."
+            value={search}
+            onInput={(e) => setSearch((e.currentTarget as HTMLInputElement).value)}
+          />
+          <div class="sidebar-bulk">
+            <button type="button" class="btn btn-secondary btn-xs" onClick={fitToView}>
+              Centrar Vista
+            </button>
+            <button type="button" class="btn btn-ghost btn-xs" onClick={hideAll}>
+              Ocultar Todos
+            </button>
+          </div>
+          <p class="hygiene-note">
+            Higiene automática 2h: oculta completados antiguos no fijados.
+          </p>
+          <ul class="sidebar-list">
+            {filteredSidebarAgents.map((agent) => {
+              const isVisible = visibleIds.has(agent.id);
+              return (
+                <li key={agent.id} class="sidebar-item">
+                  <div class="sidebar-item-info">
+                    <span class={`status-dot dot-${agent.status}`} aria-hidden="true" />
+                    <div class="sidebar-item-text">
+                      <span class="sidebar-name">{agent.name}</span>
+                      <span class="sidebar-sub">
+                        {roleLabel(agent.role)} · {statusLabel(agent.status)}
+                      </span>
+                    </div>
+                  </div>
+                  <div class="sidebar-item-actions">
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title={isVisible ? "Ocultar de cuadrícula" : "Añadir a cuadrícula"}
+                      onClick={() =>
+                        isVisible
+                          ? setVisibility(agent.id, true)
+                          : setVisibility(agent.id, false, true)
+                      }
+                    >
+                      {isVisible ? "Ojo" : "+"}
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      title="Centrar en cuadrícula"
+                      onClick={() => focusAgent(agent.id)}
+                    >
+                      Mira
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        </aside>
+      )}
+
+      <div
+        ref={stageRef}
+        class="canvas-stage"
+        onMouseDown={(e) => {
+          if (e.button === 0) {
+            dragRef.current = {
+              kind: "pan",
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              startVb: viewBox,
+              moved: false,
+            };
+          }
+        }}
+        onMouseMove={handleMouseMove}
+        onMouseUp={handleMouseUp}
+        onMouseLeave={handleMouseUp}
+        onWheel={(e) => {
+          e.preventDefault();
+          zoomBy(e.deltaY > 0 ? 1.12 : 0.89, e.clientX, e.clientY);
+        }}
+      >
+        <div class="canvas-controls">
+          {!sidebarOpen && (
+            <button
+              type="button"
+              class="btn btn-secondary btn-xs"
+              onClick={() => setSidebarOpen(true)}
+            >
+              Panel
+            </button>
+          )}
+          <button type="button" class="btn btn-secondary btn-xs" onClick={() => zoomBy(0.85)}>
+            +
+          </button>
+          <button type="button" class="btn btn-secondary btn-xs" onClick={() => zoomBy(1.18)}>
+            -
+          </button>
+          <button type="button" class="btn btn-secondary btn-xs" onClick={fitToView}>
+            Fit
+          </button>
+        </div>
+
+        <svg
+          class="canvas-svg"
+          viewBox={`${viewBox.x} ${viewBox.y} ${viewBox.w} ${viewBox.h}`}
+          preserveAspectRatio="none"
+          aria-hidden="true"
+        >
+          <defs>
+            <pattern id="acc-dot-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+              <circle cx="1.5" cy="1.5" r="1.2" class="grid-dot" />
+            </pattern>
+          </defs>
+          <rect x={viewBox.x} y={viewBox.y} width={viewBox.w} height={viewBox.h} fill="url(#acc-dot-grid)" />
+          {edges.map((edge) => (
+            <path key={edge.id} d={edge.d} class={`bezier-edge edge-${edge.status}`} />
+          ))}
+        </svg>
+
+        <div class="canvas-cards-layer" style={{ transform: overlayTransform }}>
+          {visibleAgents.map((agent) => (
+            <AgentCard
+              key={agent.id}
+              agent={agent}
+              alerts={alerts}
+              pinned={Boolean(canvasNodes[agent.id]?.pinned)}
+              nowMs={nowMs}
+              selected={selectedAgentId === agent.id}
+              position={resolvedPositions[agent.id]}
+              onDragStart={(agentId, clientX, clientY) => {
+                const startPos = resolvedPositions[agentId] ?? { x: 80, y: 60 };
+                dragRef.current = {
+                  kind: "card",
+                  agentId,
+                  startClientX: clientX,
+                  startClientY: clientY,
+                  startVb: viewBox,
+                  startPos,
+                  moved: false,
+                };
+              }}
+              onInspect={onInspect}
+              onRequestStop={onRequestStop}
+              onTogglePin={togglePin}
+              onOpenExternal={onOpenExternal}
+            />
+          ))}
+        </div>
+
+        {visibleAgents.length === 0 && (
+          <div class="canvas-empty-overlay">
+            <p>Sin agentes activos en el lienzo (higiene 2h activa).</p>
+            <p class="muted">
+              Usa <strong>Historial</strong> o <strong>Tareas y Alertas</strong> para restaurar o
+              lanzar ejecuciones.
+            </p>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

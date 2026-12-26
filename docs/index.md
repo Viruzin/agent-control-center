@@ -34,11 +34,12 @@ tags:
 
 ## Fases
 
-- [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]] — `done` (siguiente: `docs/fases/fase-2-daemon-rust.md` — `done`, luego `docs/fases/roadmap-pendiente.md` — `planned`)
+- [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]] — `done` (siguiente: `docs/fases/fase-2-daemon-rust.md` — `done`, `docs/fases/fase-3-frontend-ui.md` — `done`, luego `docs/fases/roadmap-pendiente.md` — `planned`)
 
 ## Sesiones Recientes
 
-- `docs/sesiones/2026-12-26-1989ed81.md` — hija de Fase 2 (consultar todas en [[tablero.base|Tablero]] → vista *Sesiones*).
+- `docs/sesiones/2026-12-26-f5c57c5c.md` — hija de Fase 3 (consultar todas en [[tablero.base|Tablero]] → vista *Sesiones*).
+- `docs/sesiones/2026-12-26-1989ed81.md` — hija de Fase 2.
 - `docs/sesiones/2026-12-26-629f8a2e.md` — hija de Fase 2.
 - `docs/sesiones/2026-12-26-c2697011.md` — hija de Fase 2.
 - `docs/sesiones/2026-12-20-451398c6.md` — hija de Fase 1.

@@ -360,7 +360,7 @@ async fn web_enforces_host_origin_nonce_cookie_and_ws_security() -> TestResult {
     .await?;
     assert_eq!(reuse_status, 401);
 
-    // 8. Authenticated /api/state -> 200
+    // 8. Authenticated /api/state, /api/history, /api/audit, and `/` with CSP nonce -> 200
     let (status, _, body) = send_raw_http(
         port,
         &format!(
@@ -370,6 +370,59 @@ async fn web_enforces_host_origin_nonce_cookie_and_ws_security() -> TestResult {
     .await?;
     assert_eq!(status, 200);
     assert!(body.contains("verifier"));
+
+    let (status, _, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /api/history HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await?;
+    assert_eq!(status, 200);
+
+    let (status, _, _) = send_raw_http(
+        port,
+        &format!(
+            "GET /api/audit HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await?;
+    assert_eq!(status, 200);
+
+    let (status, head, body) = send_raw_http(
+        port,
+        &format!(
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await?;
+    assert_eq!(status, 200);
+    let csp_line = head
+        .lines()
+        .find(|line| {
+            line.to_ascii_lowercase()
+                .starts_with("content-security-policy:")
+        })
+        .ok_or("missing CSP header on authenticated /")?;
+    assert!(
+        csp_line.contains("script-src 'nonce-"),
+        "CSP must enforce nonce on script-src: {csp_line}"
+    );
+    assert!(
+        !csp_line.contains("script-src 'unsafe-inline'"),
+        "script-src must not allow unsafe-inline: {csp_line}"
+    );
+    let nonce_prefix = "script-src 'nonce-";
+    let nonce_start =
+        csp_line.find(nonce_prefix).ok_or("missing nonce prefix")? + nonce_prefix.len();
+    let nonce_val = csp_line[nonce_start..]
+        .split('\'')
+        .next()
+        .ok_or("unterminated nonce")?;
+    assert!(
+        body.contains(&format!("<script type=\"module\" nonce=\"{nonce_val}\">")),
+        "HTML must inject matching CSP nonce into module script"
+    );
 
     // 9. Authenticated /ws -> 101, receives snapshot + scrubbed live event
     let ws_stream = TcpStream::connect(("127.0.0.1", port)).await?;
@@ -597,6 +650,61 @@ async fn stop_agent_denies_missing_process_and_audits_without_blocking() -> Test
             .iter()
             .any(|entry| entry.action == "stop_agent" && entry.outcome == "denied")
     );
+    Ok(())
+}
+
+struct CountingInspector(Mutex<usize>);
+
+impl ProcessInspector for CountingInspector {
+    fn inspect_process(&self, _pid: u32) -> Option<ProcessIdentity> {
+        if let Ok(mut guard) = self.0.lock() {
+            *guard += 1;
+        }
+        None
+    }
+}
+
+#[tokio::test]
+async fn stop_agent_checks_rate_limit_before_os_process_inspection() -> TestResult {
+    let cancel = CancellationToken::new();
+    let store = Arc::new(StateStore::open(
+        StoreConfig::new(PathBuf::from(":memory:")),
+        cancel,
+    )?);
+    let mut cfg = test_allowlist();
+    cfg.control_limits.stop_agent_max_per_minute = 1;
+    let clock = Arc::new(FakeClock::new(1_766_700_000_000));
+    let counting_inspector = Arc::new(CountingInspector(Mutex::new(0)));
+    let expected_proc = ProcessIdentity {
+        pid: 4242,
+        start_time_secs: 1_766_699_000,
+        executable_path: r"C:\Program Files\Agent\agy.exe".to_owned(),
+        cpu_percent: None,
+        memory_bytes: None,
+    };
+    let service = DaemonService::with_dependencies(
+        Arc::clone(&store),
+        cfg,
+        4780,
+        Arc::clone(&counting_inspector) as Arc<dyn ProcessInspector + Send + Sync>,
+        Arc::new(FakeTerminator(Mutex::new(Vec::new()))),
+        Arc::new(FakeLauncher(Mutex::new(Vec::new()))),
+        clock,
+    )?;
+
+    store
+        .upsert_agent(sample_agent(Some(expected_proc)))
+        .await?;
+
+    // First call inspects once and consumes the single rate-limit slot (fails on missing proc).
+    let first = service.stop_agent("human-ui", "agent-1", "first").await;
+    assert!(matches!(first, Err(ServerError::Policy(_))));
+    assert_eq!(counting_inspector.0.lock().map(|g| *g).unwrap_or(0), 1);
+
+    // Second call within the minute is rejected by pre-check BEFORE inspect_process runs.
+    let second = service.stop_agent("human-ui", "agent-1", "second").await;
+    assert!(matches!(second, Err(ServerError::Policy(_))));
+    assert_eq!(counting_inspector.0.lock().map(|g| *g).unwrap_or(0), 1);
     Ok(())
 }
 

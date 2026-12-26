@@ -4,7 +4,7 @@ type: phase
 phase: 2
 status: done
 prev: "[[fase-1-cimientos]]"
-next: "[[roadmap-pendiente]]"
+next: "[[fase-3-frontend-ui]]"
 updated: 2026-12-26
 tags:
   - fase
@@ -14,7 +14,7 @@ tags:
 
 # Fase 2 — Daemon Único y Proxy MCP en Rust
 
-Anterior (hermano): [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]] · Siguiente (hermano): [[roadmap-pendiente|Roadmap Pendiente (Fases 3–5 y Release)]]
+Anterior (hermano): [[fase-1-cimientos|Fase 1 — Endurecimiento Inicial y Cimientos]] · Siguiente (hermano): [[fase-3-frontend-ui|Fase 3 — Frontend Autocontenido (ui/) y Plugin Antigravity]]
 
 ## Hijos
 

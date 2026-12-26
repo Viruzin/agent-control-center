@@ -37,24 +37,6 @@ pub const APP_RESOURCE_MIME_TYPE: &str = "text/html;profile=mcp-app";
 /// Hard cap on serialized tool result payloads returned to MCP clients (1 MiB).
 pub const MAX_MCP_TOOL_RESULT_BYTES: usize = 1024 * 1024;
 
-/// Placeholder self-contained HTML served until Phase 3 embeds the Preact single-file bundle.
-const PLACEHOLDER_MCP_APP_HTML: &str = r#"<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<title>Agent Control Center</title>
-<style>
-  body { margin:0; padding:16px; font-family:system-ui,sans-serif; background:#0b1017; color:#e5ecf5; }
-  h1 { margin:0 0 8px; font-size:16px; }
-  p { margin:0; color:#9fb0c6; font-size:13px; }
-</style>
-</head>
-<body>
-  <h1>Agent Control Center</h1>
-  <p>Daemon activo. La interfaz Preact autocontenida se incrustara en la Fase 3.</p>
-</body>
-</html>"#;
-
 /// Async backend abstraction allowing `McpProxy` to be tested against both live Named Pipes
 /// and in-memory mocks.
 pub trait McpBackend: Send + Sync {
@@ -446,7 +428,7 @@ impl ServerHandler for McpProxy {
                 None,
             ));
         }
-        let mut content = ResourceContents::text(PLACEHOLDER_MCP_APP_HTML, APP_RESOURCE_URI)
+        let mut content = ResourceContents::text(crate::EMBEDDED_UI_HTML, APP_RESOURCE_URI)
             .with_mime_type(APP_RESOURCE_MIME_TYPE);
         if let Some(meta) = build_meta(json!({ "ui": { "prefersBorder": false } })) {
             content = content.with_meta(meta);

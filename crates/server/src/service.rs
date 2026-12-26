@@ -597,6 +597,26 @@ impl DaemonService {
             return Err(ServerError::Policy(msg.to_owned()));
         };
 
+        let precheck_res = {
+            let policy = self
+                .policy
+                .lock()
+                .map_err(|_| ServerError::Internal("policy lock poisoned".into()))?;
+            policy.can_attempt_control(ControlAction::StopAgent, now_ms)
+        };
+        if let Err(err) = precheck_res {
+            self.record_audit_best_effort(
+                now_ms,
+                actor,
+                "stop_agent",
+                agent_id,
+                &err.to_string(),
+                "denied",
+            )
+            .await;
+            return Err(ServerError::Policy(err.to_string()));
+        }
+
         // Run potentially blocking OS process inspection outside `self.policy` mutex and off
         // Tokio async worker threads.
         let inspector = Arc::clone(&self.inspector);

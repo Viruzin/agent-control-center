@@ -1,29 +1,21 @@
 ---
-title: Roadmap Pendiente (Fases 3–5 y Release)
+title: Roadmap Pendiente (Fases 4–5 y Release)
 type: phase
-phase: 3
+phase: 4
 status: planned
-prev: "[[fase-2-daemon-rust]]"
+prev: "[[fase-3-frontend-ui]]"
 updated: 2026-12-26
 tags:
   - fase
   - roadmap
 ---
 
-# Roadmap Pendiente (Fases 3–5 y Release)
+# Roadmap Pendiente (Fases 4–5 y Release)
 
-Anterior (hermano): [[fase-2-daemon-rust|Fase 2 — Daemon Único y Proxy MCP en Rust]]
+Anterior (hermano): [[fase-3-frontend-ui|Fase 3 — Frontend Autocontenido (ui/) y Plugin Antigravity]]
 
 > [!note] División progresiva
-> Al iniciar cada fase (p. ej. Fase 3 o Fase 4), crear su nodo dedicado `docs/fases/fase-N-<slug>.md`, mover sus checkboxes allí y encadenarla con `prev`/`next` a su fase hermana siguiendo `docs/DOC_STANDARDS.md` (sin enlazar todas a `docs/index.md`).
-
-## Fase 3 — Frontend Autocontenido (`ui/`) y Plugin Antigravity
-
-- [ ] **3.1 Esqueleto UI:** inicializar `ui/` (Preact + TypeScript + Vite + `vite-plugin-singlefile` + `@modelcontextprotocol/ext-apps`) respetando `ui/.npmrc`, verificar `pnpm audit` y bundle único `< 1 MiB` (objetivo `< 300 KB`).
-- [ ] **3.2 Transporte dual y seguridad UI:** `src/transport.ts` (MCP App vs WebSocket standalone + pantalla de desbloqueo), validación estricta `http://`/`https://`, cero `innerHTML` inseguro + tests unitarios.
-- [ ] **3.3 Cuadrícula (Canvas) y barra global:** SVG Bézier padre→hijo, pan/zoom/grid/fit, barra lateral, higiene automática 2h, vista lista/árbol compacta para `aux_pane`, barra superior con cuota global y widget `VERIFICADOR: ACTIVO`.
-- [ ] **3.4 Pestañas y control HITL:** `Historial`, `Tareas y Alertas`, drawer `Inspeccionar` / `Cómo resolver` y modal de confirmación HITL para `Interrumpir`.
-- [ ] **3.5 Empaquetado plugin:** `dist/plugin/` (`plugin.json`, `mcp_config.json`, binario) + `scripts/install-plugin.ps1`.
+> Al iniciar cada fase (p. ej. Fase 4 o Fase 5), crear su nodo dedicado `docs/fases/fase-N-<slug>.md`, mover sus checkboxes allí y encadenarla con `prev`/`next` a su fase hermana siguiendo `docs/DOC_STANDARDS.md` (sin enlazar todas a `docs/index.md`).
 
 ## Fase 4 — Streaming en Vivo (Godot Runner)
 
