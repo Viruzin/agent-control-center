@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use acc_core::model::CanvasNodeState;
+use acc_core::store::HistoryCursor;
 use axum::Json;
 use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -57,6 +58,33 @@ struct AuthQuery {
     nonce: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct StateQuery {
+    since_seq: Option<u64>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct HistoryQuery {
+    cursor_updated_at_ms: Option<i64>,
+    cursor_id: Option<String>,
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LimitQuery {
+    limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TimelineQuery {
+    agent_id: String,
+    limit: Option<usize>,
+}
+
 #[derive(Debug, Deserialize)]
 struct StopRequest {
     agent_id: String,
@@ -93,6 +121,9 @@ pub fn build_web_router(state: WebState) -> Router {
         .route("/auth", get(auth_handler))
         .route("/api/health", get(health_handler))
         .route("/api/state", get(state_handler))
+        .route("/api/history", get(history_handler))
+        .route("/api/audit", get(audit_handler))
+        .route("/api/timeline", get(timeline_handler))
         .route("/api/actions/stop", post(stop_handler))
         .route("/api/actions/launch", post(launch_handler))
         .route("/api/actions/ack", post(ack_handler))
@@ -191,7 +222,7 @@ async fn security_headers_middleware(
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|ct| ct.starts_with("text/html"));
-    if is_html {
+    if is_html && !res_headers.contains_key(CONTENT_SECURITY_POLICY) {
         let csp = format!(
             "default-src 'none'; style-src 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:{} ws://localhost:{}; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
             state.port, state.port
@@ -256,23 +287,111 @@ async fn auth_handler(State(state): State<WebState>, Query(query): Query<AuthQue
 }
 
 async fn index_handler(State(state): State<WebState>, headers: HeaderMap) -> Response {
-    if has_valid_session(&state, &headers) {
-        Html(DASHBOARD_PLACEHOLDER_HTML).into_response()
-    } else {
-        Html(UNLOCK_SCREEN_HTML).into_response()
+    if !has_valid_session(&state, &headers) {
+        return Html(UNLOCK_SCREEN_HTML).into_response();
     }
+
+    let Ok(nonce_bytes) = crate::config::random_token_32() else {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to generate CSP nonce",
+        )
+            .into_response();
+    };
+    let nonce = crate::config::encode_hex_secret(nonce_bytes.as_ref());
+    let html = crate::EMBEDDED_UI_HTML.replacen(
+        "<script type=\"module\">",
+        &format!("<script type=\"module\" nonce=\"{}\">", nonce.as_str()),
+        1,
+    );
+    let csp = format!(
+        "default-src 'none'; script-src 'nonce-{}'; style-src 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:{} ws://localhost:{}; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+        nonce.as_str(),
+        state.port,
+        state.port
+    );
+    let mut response = Html(html).into_response();
+    if let Ok(val) = HeaderValue::from_str(&csp) {
+        response.headers_mut().insert(CONTENT_SECURITY_POLICY, val);
+    }
+    response
 }
 
 async fn health_handler() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok" }))
 }
 
-async fn state_handler(State(state): State<WebState>, headers: HeaderMap) -> Response {
+async fn state_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<StateQuery>,
+) -> Response {
     if !has_valid_session(&state, &headers) {
         return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
     }
-    match state.service.app_poll_state(0, 100).await {
+    match state
+        .service
+        .app_poll_state(query.since_seq.unwrap_or(0), query.limit.unwrap_or(100))
+        .await
+    {
         Ok(snapshot) => Json(snapshot).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn history_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<HistoryQuery>,
+) -> Response {
+    if !has_valid_session(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    let cursor = match (query.cursor_updated_at_ms, query.cursor_id) {
+        (Some(updated_at_ms), Some(id)) => Some(HistoryCursor { updated_at_ms, id }),
+        _ => None,
+    };
+    match state
+        .service
+        .get_history(cursor, query.limit.unwrap_or(100))
+        .await
+    {
+        Ok(items) => Json(items).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn audit_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<LimitQuery>,
+) -> Response {
+    if !has_valid_session(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    match state
+        .service
+        .app_get_audit_log(query.limit.unwrap_or(100))
+        .await
+    {
+        Ok(entries) => Json(entries).into_response(),
+        Err(err) => error_response(err),
+    }
+}
+
+async fn timeline_handler(
+    State(state): State<WebState>,
+    headers: HeaderMap,
+    Query(query): Query<TimelineQuery>,
+) -> Response {
+    if !has_valid_session(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "Unauthorized").into_response();
+    }
+    match state
+        .service
+        .get_timeline(&query.agent_id, query.limit.unwrap_or(50))
+    {
+        Ok(events) => Json(events).into_response(),
         Err(err) => error_response(err),
     }
 }
@@ -445,24 +564,6 @@ const UNLOCK_SCREEN_HTML: &str = r#"<!doctype html>
   <h1>Sesion local requerida</h1>
   <p>Este panel requiere una cookie de sesion emitida mediante nonce efimero de un solo uso.</p>
   <code>agent-control-center.exe --open</code>
-</main>
-</body>
-</html>"#;
-
-const DASHBOARD_PLACEHOLDER_HTML: &str = r#"<!doctype html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<title>Agent Control Center</title>
-<style>
-  body { margin:0; font-family:system-ui,sans-serif; background:#0b1017; color:#e5ecf5; display:grid; place-items:center; min-height:100vh; }
-  main { max-width:560px; padding:24px; border:1px solid #263244; border-radius:12px; background:#121a26; }
-</style>
-</head>
-<body>
-<main>
-  <h1>Agent Control Center (Daemon v0.1.0)</h1>
-  <p>Sesion autenticada correctamente. La interfaz Preact autocontenida se incrustara en la Fase 3.</p>
 </main>
 </body>
 </html>"#;

@@ -605,6 +605,17 @@ impl SlidingWindowRateLimiter {
         }
     }
 
+    /// Checks whether `allow` at `now_ms` would succeed without consuming a quota slot.
+    #[must_use]
+    pub fn would_allow(&self, now_ms: i64) -> bool {
+        let active_count = self
+            .timestamps_ms
+            .iter()
+            .filter(|&&oldest| now_ms.saturating_sub(oldest) < self.window_ms)
+            .count();
+        active_count < self.max_requests
+    }
+
     /// Checks quota at `now_ms`, recording the attempt when permitted.
     pub fn allow(&mut self, now_ms: i64) -> bool {
         while let Some(&oldest) = self.timestamps_ms.front() {
@@ -660,6 +671,15 @@ impl CircuitBreaker {
     #[must_use]
     pub fn state(&self) -> CircuitState {
         self.state
+    }
+
+    /// Checks whether `allow` at `now_ms` would permit an attempt without mutating state.
+    #[must_use]
+    pub fn would_allow(&self, now_ms: i64) -> bool {
+        match self.state {
+            CircuitState::Closed | CircuitState::HalfOpen => true,
+            CircuitState::Open => now_ms.saturating_sub(self.opened_at_ms) >= self.reset_timeout_ms,
+        }
     }
 
     /// Checks whether a request may proceed at `now_ms` (transitioning `Open -> HalfOpen`
@@ -842,6 +862,25 @@ impl PolicyEngine {
                 breaker.record_failure(now_ms);
             }
         }
+    }
+
+    /// Pre-checks rate limits and circuit breaker for `action` without consuming a rate-limit slot.
+    pub fn can_attempt_control(
+        &self,
+        action: ControlAction,
+        now_ms: i64,
+    ) -> Result<(), PolicyError> {
+        if let Some(breaker) = self.circuit_breakers.get(&action)
+            && !breaker.would_allow(now_ms)
+        {
+            return Err(PolicyError::CircuitOpen(action));
+        }
+        if let Some(limiter) = self.rate_limiters.get(&action)
+            && !limiter.would_allow(now_ms)
+        {
+            return Err(PolicyError::RateLimited(action));
+        }
+        Ok(())
     }
 
     fn check_guardrails(&mut self, action: ControlAction, now_ms: i64) -> Result<(), PolicyError> {
